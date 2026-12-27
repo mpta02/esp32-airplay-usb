@@ -87,8 +87,8 @@ da der Component selbst nur 44.1 kHz auswirft.
 - Dual-Stack IPv4/IPv6-Listener auf Port 5000.
 
 **ESPHome `usb_audio`:**
-- Ringpuffer lock-free mit Care-Pattern (`taken_lock_`, `writer_task_`-Tracking,
-  Back-Pressure über `ring_room_()`); Silence-Padding für halbe USB-Transfers;
+- Ringpuffer lock-free mit Care-Pattern (`taken_lock_`, `writer_task_`-Tracking, Back-
+-Pressure über `ring_room_()`); Silence-Padding für halbe USB-Transfers;
   Fractional-Paketierung (`sample_rate % 1000`) korrekt akkumuliert.
 - Hot-Plug robust: Disconnect während Open/Close → deferred reopen; Close-Retry mit
   attempts-Limit; Volume/Mute-Retry mit Backoff.
@@ -109,3 +109,33 @@ Component (fix 44100/16/2) — kein versehentliches Resampling, bit-exakt durchg
    `secrets.yaml` bleibt weiterhin ignoriert).
 
 *Einzig offener Hardware-Punkt: F3 (44,1 vs. 48 kHz) klärt sich beim ersten Flashen per Log.*
+
+---
+
+## 6 Nachtrag: Gateway-Variante `http_audio_stream` (neue lokale Component)
+
+Geprüft: `components/http_audio_stream/` (Wurzel-`__init__.py`, `speaker/__init__.py`,
+`speaker/http_audio_stream.{h,cpp}`) + `airplay-gateway.yaml`. Methode: statische
+Lektüre + Einzelfaden-Algorithmsimulation (T1–T4, alle bestanden) + voller
+ESPHome-Build (grün: 56 % Flash frei, RAM 31,8 %).
+
+**Keine kritischen Fehler.** Der Datenpfad (Ringpuffer mit monotonem `head_`,
+Backpressure mit Timeout, Disconnect langsamer Clients bei Lag > Kapazität)
+ist semantisch korrekt — die Simulation bestätigt: Discard ohne Clients, bit-exakter
+Fan-out, Trennung hängender Clients ohne Producer-Blockade, Multi-Client-Konsistenz.
+
+Beobachtungen minderer Schwere (kein Handlungszwang):
+
+| # | Bereich | Befund |
+|---|---|---|
+| G1 | cpp | Der Ringpuffer (`std::vector<uint8_t> ring_`) liegt im **internen RAM**, nicht in PSRAM. Bei 64 KiB unkritisch (Build: RAM 31,8 %); künftig evtl. `heap_caps_malloc(MALLOC_CAP_SPIRAM)` als Optierung. |
+| G2 | cpp | Der Stream endet **ohne terminierenden 0-Chunk** (`0\r\n\r\n`) — wie bei Icecast/Radio-Streams üblich; Clients hängen bis zum Disconnect. Bewusst so (Live-Stream). |
+| G3 | cpp | `server_running_` und `last_stats_ms_` sind deklariert, aber ungenutzt (Stats laufen über ein static-Lokal in `loop()`). Harmlos, Aufräumarbeit für später. |
+| G4 | cpp | Basic-Auth vergleicht nur das Passwort (Username egal) und ohne constant-time-Vergleich — für LAN-Privatbetrieb ok; nicht für Exposure im Internet. |
+| G5 | py | `validate_buffer_size` erzwingt ≥ 64 KiB; `ensure_ring_()` rundet auf Zweierpotenz auf — konsistent zur C++-Seite (Mask-Operation `& (cap-1)`). |
+| G6 | yaml | Gateway-Variante und USB-Variante sind **getrennte Builds** (eigener name → eigener Cache-Ordner). `secrets.yaml` wird von beiden geteilt und bleibt gitignored. |
+
+**Hinweis für künftige KI-Modelle:** Vor jedem Build/Flash diesen Stand mit dem
+Remote abgleichen; die AirPlay-Component bleibt bewusst ungepinnt (siehe F2).
+Algorithmus-Simulation (T1–T4) ist die Referenz für Ring-/Backpressure-Semantik —
+bei Änderungen an `ring_write_()`/`client_task_body_()` erneut nachstellen.
