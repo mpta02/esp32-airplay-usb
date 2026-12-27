@@ -52,6 +52,31 @@ speaker:
     bits_per_sample: 16bit
     num_channels: 2
 
+# --- Sichtbarkeit: Senke (USB-Soundkarte) ---------------------------------
+# Zwei öffentliche Accessor-Ebenen, die Template-Sensoren direkt lesen:
+#   1. USBAudio::is_speaker_available()  -> ist ueberhaupt ein UAC-Geraet
+#      eingesteckt und geoeffnet? (auch im Idle true; wird bei Hot-Unplug false)
+#   2. Speaker-Basis (is_running/is_stopped/is_played_out) -> laeuft gerade Audio?
+# Damit ist Hot-Plug/Hot-Unplug ohne Reflash sichtbar:
+#   - Karte eingesteckt + Stream laeuft   -> "verbunden — laeuft"
+#   - Karte eingesteckt, nichts am Abspielen -> "verbunden — idle"
+#   - Karte gezogen oder Format abgelehnt  -> "getrennt/abgelehnt"
+binary_sensor:
+  - platform: template
+    id: usb_card_connected
+    name: "USB-Soundkarte verbunden"
+    lambda: "return id(usb_audio_id)->is_speaker_available();"
+
+text_sensor:
+  - platform: template
+    id: usb_card_state
+    name: "USB-Soundkarte Zustand"
+    update_interval: 500ms
+    lambda: >-
+      if (!id(usb_audio_id)->is_speaker_available()) return "getrennt/abgelehnt";
+      if (id(usb_spk)->is_running() && !id(usb_spk)->is_played_out()) return "verbunden — läuft";
+      return "verbunden — idle (warte auf Quelle)";
+
 # --- Media-Player: bindet die AirPlay-Quelle an die USB-Ausgabe -------------
 media_player:
   - platform: speaker_source
