@@ -177,3 +177,24 @@ Design-Entscheidungen:
 Hardware-Test 2026-12-27 (COM4, Gateway-Variante): Boot stabil ("Boot seems
 successful"), `GET /` → 200 (4495 B), `GET /stats.json` → korrekte Zähler,
 `GET /stream.wav` → 200, Header + Live-Datenfluss wie vorher.
+
+## 8 Nachtrag 3: Web-UI „kein Ton" — drei JS-Bugs gefunden und behoben (2026-12-27, Hörtest vom Nutzer bestätigt)
+
+Erster Hörtest der Mini-Web-UI: Seite, Stats und HTTP-Stream liefen einwandfrei,
+aber der Browser blieb stumm. Diagnose: Stream-Capture vom ESP (8 s → 1,37 MB ≈
+176 kB/s = exakt 44,1 kHz/16-bit/Stereo, Samples echt) → ESP-Seite korrekt,
+Fehlerquelle ausschließlich im Player-JS:
+
+1. `createScriptProcessor(4096,1,1)` erzeugte einen Mono-Node; `onaudio` rief
+   `getChannelData(1)` auf → `IndexSizeError` bei JEDEM Audio-Callback (im
+   Headless-Edge gemessen: 87 Exceptions/8 s ≈ 44100/4096) → Output blieb stumm.
+2. Der stereo-interleavierte Stream wurde sequenziell als Mono gelesen (nach Fix 1
+   hätte der Ton verdoppelt/oktav verfälscht wiedergegeben).
+3. Der AudioContext lief mit der Systemrate (oft 48 kHz) gegen den 44,1-kHz-Stream
+   → langsamer Drift mit periodischem Underrun.
+
+**Fix (http_audio_stream.cpp, INDEX_HTML):** Node als (4096,2,2); Dekodierung liest
+echte Int16-L/R-Paare; `new AudioContext({sampleRate:44100})` (mit Fallback) +
+`resume()` bei suspended; Statuszeilen mit echtem „—" statt HTML-Entity.
+**Verifikation:** Headless-Edge via CDP: null JS-Exceptions, Status „verbunden —
+hoere zu"; Stream-Capture bit-stabil; Hörtest durch den Nutzer: Ton OK.
