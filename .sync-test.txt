@@ -1,1 +1,1 @@
-bare "quote" test A
+unicode "quote" test B
