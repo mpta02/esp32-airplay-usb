@@ -154,3 +154,27 @@ Beobachtungen minderer Schwere (kein Handlungszwang):
 Remote abgleichen; die AirPlay-Component bleibt bewusst ungepinnt (siehe F2).
 Algorithmus-Simulation (T1–T4) ist die Referenz für Ring-/Backpressure-Semantik —
 bei Änderungen an `ring_write_()`/`client_task_body_()` erneut nachstellen.
+
+## 7 Nachtrag 2: Mini-Web-UI (2026-12-27, Hardware-verifiziert)
+
+Neu in `client_task_body_()`: Routen `/`, `/index.html` (HTML-Player-Seite als
+Raw-String-Literal `INDEX_HTML`, ~4,4 KB) und `/stats.json` (Live-Zähler als
+JSON). Der Stream-Pfad (`mount_`) ist **unverändert** — bestehendes Verhalten
+bleibt hardware-verifiziert.
+
+Design-Entscheidungen:
+- **Kein separates FS-Image:** Die Seite lebt im Firmware-Bin (Flash 44,6 %,
+  55 % frei) — kein `littlefs`-Build-Schritt, nichts kaputtzuflashen.
+- **Seite offen, Stream ggf. geschützt:** Basic-Auth gilt weiterhin nur für den
+  Stream-Pfad. Der Player fragt beim Play-Klick nach dem Passwort (401-Retry)
+  und nutzt es als Basic-Auth-Header. LAN-Privatbetrieb, bewusst einfach.
+- **Player = fetch() + Web Audio (ScriptProcessorNode):** Browser dechunken
+  `fetch()` transparent, das JS liest also den rohen Int16-PCM-Strom (44-B-Header
+  überspringen). Funktioniert in Chrome/Edge/Firefox; iOS Safari je nach Version
+  eingeschränkt (Doku im README: dort `/stream.wav` in VLC öffnen).
+- **Backpressure unverändert:** Die Web-UI ist nur ein weiterer HTTP-Client und
+  erbt Ringpuffer-/Slow-Client-Semantik (G1–G4 gelten unverändert).
+
+Hardware-Test 2026-12-27 (COM4, Gateway-Variante): Boot stabil ("Boot seems
+successful"), `GET /` → 200 (4495 B), `GET /stats.json` → korrekte Zähler,
+`GET /stream.wav` → 200, Header + Live-Datenfluss wie vorher.
