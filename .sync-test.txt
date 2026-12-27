@@ -1,1 +1,1 @@
-Prüfung ä ö ü Ä Ö Ü ß — – „X“ 'Zettel und Bleistift' · ≈ ≥ → ✓ ✅ 🟠 🔴 ~~strikethrough~~ `code` | pipe \"quote\" und literal 0\r\n\r\n ende. "ASCII-Anführungszeichen" am Ende.
+Prüfung ä ö ü — – „X“ · ≈ ≥ → ✓ ✅ 🟠 🔴 ende
