@@ -75,7 +75,7 @@ bool base64_decode(const std::string &in, std::string &out) {
 }
 
 // ----- HTTP-Hilfen ------------------------------------------------------
-// Case-insentliches Nachschlagen eines Header-Werts; headers darf die
+// Case-insensitives Nachschlagen eines Header-Werts; headers darf die
 // Request-/Statuszeile enthalten (wird Zeile für Zeile geprüft).
 bool header_contains(const std::string &headers, const char *name, std::string &value) {
   const size_t nlen = strlen(name);
@@ -219,7 +219,7 @@ size_t HttpAudioStreamSpeaker::play(const uint8_t *data, size_t length) {
 
 size_t HttpAudioStreamSpeaker::play_internal(const uint8_t *data, size_t length, uint32_t timeout_ms) {
   // Formatprüfung: die Pipeline liefert genau das konfigurierte Format
-  // (stream limits sind fixiert);Mismatch nur als Fallback loggen.
+  // (stream limits sind fixiert); Mismatch nur als Fallback loggen.
   const auto &info = this->get_audio_stream_info();
   if (info != this->stream_info_) {
     if (!this->format_error_logged_.exchange(true)) {
@@ -255,7 +255,7 @@ size_t HttpAudioStreamSpeaker::play_internal(const uint8_t *data, size_t length,
 
   const size_t written = this->ring_write_(out_data, length, timeout_ms);
   if (written > 0) {
-    // Fortschritt an die Media-Pipeline melden ( like usb_audio/i2s).
+    // Fortschritt an die Media-Pipeline melden (like usb_audio/i2s).
     const uint32_t frames = (uint32_t)(written / (this->stream_info_.get_bits_per_sample() / 8 *
                                                  this->stream_info_.get_channels()));
     this->audio_output_callback_.call(frames, (int64_t)esp_timer_get_time());
@@ -371,7 +371,7 @@ void HttpAudioStreamSpeaker::server_task_() {
 // ----- Mini-Web-UI (Player-Seite fuer "/") -----------------------------
 // Wird als Raw-String-Literal eingebettet; kein separates FS-Partition-Image noetig.
 // Der Browser de-chunked fetch() transparently, deshalb liest das JS einfach
-// den Rohe-P PCM-Stream (44-B-Header ueberspringen, dann Int16-LE Stereo).
+// den Rohe-PCM-Stream (44-B-Header ueberspringen, dann Int16-LE Stereo).
 static const char INDEX_HTML[] = R"WEBUI(<!doctype html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AirPlay Stream Gateway</title>
@@ -405,38 +405,41 @@ if(!analyser||!running)return;const d=new Uint8Array(analyser.fftSize);analyser.
 cx.strokeStyle='#0f0';cx.lineWidth=2;cx.beginPath();
 for(let i=0;i<d.length;i++){const x=i/d.length*cv.width,y=d[i]/255*cv.height;i?cx.lineTo(x,y):cx.moveTo(x,y)}cx.stroke();}
 draw();
-function onaudio(e){const out=e.outputBuffer,L=out.getChannelData(0),R=out.getChannelData(1);
-let off=0;while(off<L.length&&bufQ.length){const c=bufQ[0];const take=Math.min(c.length,L.length-off);
-for(let i=0;i<take;i++){L[off+i]=c[i];R[off+i]=c[i]}
-if(take>=c.length)bufQ.shift();else bufQ[0]=c.slice(take);off+=take}
-while(off<L.length){L[off]=0;R[off]=0;off++}}
+function onaudio(e){const out=e.outputBuffer,F=out.length,L=out.getChannelData(0),R=out.getChannelData(1);
+let off=0;while(off<F&&bufQ.length){const c=bufQ[0];const cf=c.length>>1;const take=Math.min(cf,F-off);
+for(let i=0;i<take;i++){L[off+i]=c[i<<1];R[off+i]=c[(i<<1)|1]}
+off+=take;if(take>=cf)bufQ.shift();else bufQ[0]=c.slice(take<<1)}
+while(off<F){L[off]=0;R[off]=0;off++}}
 function stop(){running=false;btn.innerHTML='&#9654; Play';
 if(sp){try{sp.disconnect();sp.onaudioprocess=null}catch(e){}sp=null}
 if(analyser){try{analyser.disconnect()}catch(e){}analyser=null}
 if(ac){try{ac.close()}catch(e){}ac=null}bufQ=[];setStat('gestoppt');}
 async function start(){
 if(running){stop();return}
-try{ac=new (window.AudioContext||window.webkitAudioContext)();
+const AC=window.AudioContext||window.webkitAudioContext;
+try{try{ac=new AC({sampleRate:44100})}catch(_){ac=new AC()}
+if(ac.state==='suspended'){try{await ac.resume()}catch(_){}}
 const headers={};if(authHeader)headers['Authorization']=authHeader;
 const res=await fetch('/stream.wav',{headers});
 if(res.status===401){const u=prompt('Passwort? (Username egal)');if(u===null){stop();return}
 authHeader='Basic '+btoa(':'+u);bufQ=[];return start()}
 if(!res.ok||!res.body){setStat('Fehler: HTTP '+res.status);stop();return}
 analyser=ac.createAnalyser();analyser.fftSize=2048;
-sp=ac.createScriptProcessor(4096,1,1);sp.onaudioprocess=onaudio;
+sp=ac.createScriptProcessor(4096,2,2);sp.onaudioprocess=onaudio;
 sp.connect(analyser);analyser.connect(ac.destination);
-running=true;btn.innerHTML='&#9632; Stop';setStat('verbunden &mdash; hoere zu');bufQ=[];
+running=true;btn.innerHTML='&#9632; Stop';setStat('verbunden — hoere zu');bufQ=[];
 const reader=res.body.getReader();let headerSkipped=false;let leftover=new Uint8Array(0);
 try{for(;;){const r=await reader.read();if(r.done)break;
 const all=new Uint8Array(leftover.length+r.value.length);all.set(leftover);all.set(r.value,leftover.length);leftover=all;
 if(!headerSkipped){if(leftover.length<44)continue;headerSkipped=true;leftover=leftover.slice(44)}
-const usable=leftover.length-(leftover.length%2);const n=usable>>1;
-if(n>0){const f=new Float32Array(n);const dv=new DataView(leftover.buffer,leftover.byteOffset,usable);
-for(let i=0;i<n;i++)f[i]=dv.getInt16(i*2,true)/32768;bufQ.push(f);
+const usable=leftover.length-(leftover.length%4);const n=usable>>2;
+if(n>0){const f=new Float32Array(n<<1);const dv=new DataView(leftover.buffer,leftover.byteOffset,usable);
+for(let i=0;i<n;i++){f[i<<1]=dv.getInt16(i<<2,true)/32768;f[(i<<1)|1]=dv.getInt16((i<<2)+2,true)/32768}
+bufQ.push(f);
 if(bufQ.length>200)bufQ.splice(0,bufQ.length-200)}
 leftover=leftover.slice(usable)}
 }catch(e){}
-if(running){setStat('Stream beendet &mdash; reconnect in 2 s');setTimeout(()=>{if(running){stop();start()}},2000)}
+if(running){setStat('Stream beendet — reconnect in 2 s');setTimeout(()=>{if(running){stop();start()}},2000)}
 }catch(e){setStat('Fehler: '+e);stop()}}
 btn.onclick=start;
 </script></body></html>)WEBUI";
@@ -564,7 +567,7 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
     client_done();
     return;
   }
-  if (method != "GET" && method != "PLAY") {  // PLAY: Some Shoutcast-Clients senden das
+  if (method != "GET" && method != "PLAY") {  // PLAY: Manche Shoutcast-Clients senden das
     send_simple("HTTP/1.1 405 Method Not Allowed", "text/plain", nullptr);
     client_done();
     return;
@@ -651,7 +654,7 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
       uint64_t cursor = client_state->cursor.load(std::memory_order_relaxed);
       if (head - cursor > this->ring_capacity_) {
         // Client zu langsam — trennen statt den Producer dauerhaft zu blocken.
-        ESP_LOGW(TAG, "Client zu langsam (> %" PRIu32 " B zurück), getrennt", this->ring_capacity_);
+        ESP_LOGW(TAG, "Client zu langsam (>%" PRIu32 " B zurück), getrennt", this->ring_capacity_);
         this->clients_slow_.fetch_add(1);
         break;
       }
