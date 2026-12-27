@@ -87,8 +87,8 @@ da der Component selbst nur 44.1 kHz auswirft.
 - Dual-Stack IPv4/IPv6-Listener auf Port 5000.
 
 **ESPHome `usb_audio`:**
-- Ringpuffer lock-free mit Care-Pattern (`taken_lock_`, `writer_task_`-Tracking, Back-
--Pressure über `ring_room_()`); Silence-Padding für halbe USB-Transfers;
+- Ringpuffer lock-free mit Care-Pattern (`taken_lock_`, `writer_task_`-Tracking,
+  Back-Pressure über `ring_room_()`); Silence-Padding für halbe USB-Transfers;
   Fractional-Paketierung (`sample_rate % 1000`) korrekt akkumuliert.
 - Hot-Plug robust: Disconnect während Open/Close → deferred reopen; Close-Retry mit
   attempts-Limit; Volume/Mute-Retry mit Backoff.
