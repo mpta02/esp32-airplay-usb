@@ -37,6 +37,12 @@ class HttpAudioStreamSpeaker : public speaker::Speaker, public Component {
   void loop() override;
   void dump_config() override;
 
+  // WICHTIG: muss NIEDRIGER als der Netzwerk-Component (AFTER_BLUETOOTH=300)
+  // sein, sonst läuft setup() VOR esp_netif_init()/lwIP-Init und der erste
+  // socket()-Aufruf im server_task_ triggert einen FreeRTOS-Assert (Boot-Loop).
+  // Siehe PRUEFBERICHT F4. Dieselbe Lösung verwendet die AirPlay-Component.
+  float get_setup_priority() const override { return setup_priority::LATE; }
+
   // speaker::Speaker
   size_t play(const uint8_t *data, size_t length, TickType_t ticks_to_wait) override;
   size_t play(const uint8_t *data, size_t length) override;

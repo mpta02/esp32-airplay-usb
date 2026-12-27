@@ -55,6 +55,21 @@ Speaker auf 48000 stellen — aber Achtung, `usb_audio` **resampled nicht selbst
 echter Resample-Weg her (ESPHome `resampler`-Plattform im media_pipeline dazwischen),
 da der Component selbst nur 44.1 kHz auswirft.
 
+### 🔴 F4 — Setup-Priorität: Boot-Loop durch socket() vor lwIP-Init — behoben (Hardware-Test 2026-12-27)
+Der erste Hardware-Test deckte einen echten Fehler in unserer eigenen Component auf:
+`HttpAudioStreamSpeaker::setup()` nutzte die Default-Setup-Priorität `DATA=600` — höher als
+`AFTER_BLUETOOTH=300` vom Netzwerk-Component. ESPHome richtet Components in absteigender
+Priorität ein, der Speaker wurde also VOR `esp_netif_init()`/lwIP aufgesetzt; der erste
+`::socket()`-Aufruf in `server_task_` löste einen FreeRTOS-Assert aus
+(`xQueueSemaphoreTake`, pxQueue NULL) → Neustart → Safe-Mode-Boot-Loop (Backtrace via
+addr2line eindeutig unserer Component zugeordnet).
+**Fix:** `get_setup_priority()` → `setup_priority::LATE` (genau wie die AirPlay-Component
+in `airplay_media_source.h`). Danach: stabiler Boot, WLAN verbunden, mDNSauflösung
+(`airplay-gateway.local`), HTTP-Stream liefert HTTP 200 mit korrektem WAV-Header
+(PCM/16-bit/2 Kan./44100 Hz).
+**Lehre:** Jede eigene Component, die Sockets anfasst, MUSS ihre Setup-Priorität
+unter die des Netzwerk-Stacks legen.
+
 ---
 
 ## 3 Beobachtungen minderer Schwere (kein Handlungszwang)
