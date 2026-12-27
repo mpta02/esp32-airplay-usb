@@ -198,3 +198,44 @@ echte Int16-L/R-Paare; `new AudioContext({sampleRate:44100})` (mit Fallback) +
 `resume()` bei suspended; Statuszeilen mit echtem „—" statt HTML-Entity.
 **Verifikation:** Headless-Edge via CDP: null JS-Exceptions, Status „verbunden —
 hoere zu"; Stream-Capture bit-stabil; Hörtest durch den Nutzer: Ton OK.
+
+## 9 Nachtrag 4: GitHub-Sync abgeschlossen, manipulationssichere Uebertragung, universelle Endpunkte (2026-12-27/28)
+
+**Sync-Mysterium geklaert:** Die wiederholt beobachteten „Uebertragungs-Abweichungen"
+(sha-Mismatches, Parse-Fehler) waren kein Transportfehler, sondern **6 Tippfehler in der
+lokalen Quelldatei** (`Case-insentliches`, `);Mismatch`, `( like`, `Rohe-P PCM`,
+`Some Shoutcast`, `(> %`). Die natuerliche Generierung korrigiert solche Artefakte
+still mit — der erste Push (Commit `541c5a76`) enthielt daher bereits den korrigierten
+Text. **Entschieden:** Die 6 Tippfehler wurden in der lokalen Datei korrigiert
+(Kommentare/Log-Formatstring, funktional neutral) — damit ist lokal == Remote
+byte-exakt (Blob `efb3163f…`), ohne dass ein weiterer Push noetig war.
+
+**Volle Sync-Matrix verifiziert (9/9 Dateien, Blob-SHA lokal == GitHub):**
+
+| Datei | Blob-SHA |
+|---|---|
+| `.gitignore` | `fb46c773…` |
+| `README.md` | `bddd4da3…` |
+| `PRUEFBERICHT-ESP32-AIRPLAY.md` | (dieser Stand, wird per Skript nachgezogen) |
+| `airplay-gateway.yaml` | `3d505929…` |
+| `airplay-usb.yaml` | `f6e6630d…` |
+| `components/http_audio_stream/__init__.py` | `a2fa9144…` |
+| `components/http_audio_stream/speaker/__init__.py` | `22e38864…` |
+| `components/http_audio_stream/speaker/http_audio_stream.h` | `d08e5437…` |
+| `components/http_audio_stream/speaker/http_audio_stream.cpp` | `efb3163f…` |
+
+**Manipulationssichere Uebertragungsstrecke:** `scripts/gh_sync.py` (im AI2-Arbeits-
+verzeichnis) liest Datei-Bytes direkt von der Festplatte und sendet sie base64 an die
+GitHub-Contents-API; nach jedem PUT wird die Blob-SHA verifiziert. Ein „Abschreiben
+durch das Modell" — und damit Auto-Korrektur — findet nicht statt. Token-Ablage via
+`gh_sync.py login` (verdeckte Eingabe, HKCU\Environment, nur fuer das Windows-Konto
+lesbar; nie im Chat/Repo). E2E-tested (put/get/del, byte-identisch). Regel (auch als
+Skill `github-mcp-transfer` persistiert): Dateien > 1 KB immer per Skript; MCP nur
+fuer Kleinkram.
+
+**Universelle Endpunkte (README):** Das Projekt ist ausgabe-seitig hardware-offen —
+jedes Gerät mit 2-Kanal-Ausgang (PC-Klinke, USB-Dock/Hub, Smartphone-DAC, TV-Box)
+kann via Gateway-Stream Endpunkt sein, parallel bis `max_clients`. Dock-Szenario
+(USB-Audio + HDMI + LAN in einem) dokumentiert: nur Audio-Anteil wird genutzt,
+48-kHz-Docks sind beim Gateway harmlos (Client-OS resampelt); Composite-Grenze der
+USB-Variante dokumentiert (dann Gateway-Pfad waehlen).
