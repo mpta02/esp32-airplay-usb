@@ -154,7 +154,6 @@ Beobachtungen minderer Schwere (kein Handlungszwang):
 Remote abgleichen; die AirPlay-Component bleibt bewusst ungepinnt (siehe F2).
 Algorithmus-Simulation (T1–T4) ist die Referenz für Ring-/Backpressure-Semantik —
 bei Änderungen an `ring_write_()`/`client_task_body_()` erneut nachstellen.
-
 ## 7 Nachtrag 2: Mini-Web-UI (2026-12-27, Hardware-verifiziert)
 
 Neu in `client_task_body_()`: Routen `/`, `/index.html` (HTML-Player-Seite als
