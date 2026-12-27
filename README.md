@@ -146,6 +146,46 @@ ein möglicher „Lautsprecher“** — parallel, bis `max_clients` (Default 4):
   (per Simulation verifiziert); langsame Clients werden getrennt statt die
   AirPlay-Pipeline zu blockieren.
 
+## Sichtbarkeit: Quelle (AirPlay) und Senke (USB-Soundkarte)
+
+Beide Seiten der Strecke sind als ESPHome-Entitäten sichtbar — live, ohne
+Serial-Kabel, über die native API (Port 6053; Dashboard, Home Assistant oder
+die Skripte unten):
+
+**Quelle (Eingang):** Die AirPlay-Component exposent bereits
+`AirPlay Active` (binär: streamt gerade?), `AirPlay Client` (Gerätename des
+Senders), `AirPlay Title/Artist/Album` (MetaDATA) sowie die Diagnose-Zähler
+`Decode Errors`, `Output Drops`, `Concealed Packets`, `Late Frames`.
+
+**Senke (Ausgang, nur USB-Variante):** Zwei Template-Sensoren lesen direkt
+die öffentlichen State-Accessor der USB-Audio-Komponente:
+
+| Entity | Quelle im Code | Bedeutung |
+|---|---|---|
+| `USB-Soundkarte verbunden` (binär) | `USBAudio::is_speaker_available()` | true, sobald ein UAC-Gerät eingesteckt und geöffnet ist — **auch im Idle**; false bei Hot-Unplug oder abgelehntem Format |
+| `USB-Soundkarte Zustand` (Text) | Kombination beider Ebenen | `getrennt/abgelehnt` → `verbunden — idle (warte auf Quelle)` → `verbunden — läuft` |
+
+Damit ist **Hot-Plug/Hot-Unplug ohne Reflash sichtbar**: Karte rein →
+`verbunden — idle`; AirPlay startet → `verbunden — läuft`; Karte raus →
+`getrennt/abgelehnt`. Der USB-Host-Treiber der Komponente verwaltet
+Connect/Disconnect-Ereignisse selbst (UAC-Deskriptor-Wiedererkennung beim
+Erstecken einer *anderen* Karte funktioniert analog).
+
+### Monitoring-Skripte (AI2-Arbeitsverzeichnis, `scripts/`)
+
+| Skript | Zweck |
+|---|---|
+| `api_monitor.py [host] [--seconds N]` | listet alle Entitäten + zeigt Zustandsänderungen live (Hot-Plug-Test: Karte stecken/ziehen) |
+| `api_logs.py [host] [--seconds N]` | Log-Mitschnitt **über das Netzwerk** — umgeht ein stilles COM4 komplett |
+| `check_usb.ps1` / `check_gateway.ps1` | mDNS-/Ping-/Endpoint-Livecheck je Variante |
+
+**Merkwürdigkeit „COM4 still“ (gelöst für die Praxis):** Flashen über COM4
+(CH343) funktioniert, aber ein Serial-Reader bekommt 0 Bytes — vermutlich
+Wiring/TX des Devkits. Für jede Ferndiagnose genügt der API-Weg:
+`api_logs.py` abonniert `SubscribeLogsRequest` — **wichtig:** ohne
+`log_level`-Argument bleibt die Subscription auf `LOG_LEVEL_NONE`, und das
+Gerät filtert dann alles heraus (das ist die einzige Ursache für „0 Zeilen“).
+
 ## Bauen unter Windows
 
 `esphome compile` darf **nicht aus Git Bash/MSYS** gestartet werden — der ESP-IDF-Installer
