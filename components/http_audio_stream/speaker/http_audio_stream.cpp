@@ -1,8 +1,8 @@
 // http_audio_stream — Gateway-Ausgabe: HTTP-Audio-Stream (Icecast/Internetradio-artig)
 //
 // Siehe http_audio_stream.h. Kernpunkte:
-//   - Ringpuffer mit monotonem head_-Zähler; jeder Client hat einen
-//     eigenen Cursor (ClientState) in clients_.
+//   - Ringpuffer mit monotonem head_-Zähler; jeder Client hat einen eigenen
+//     Cursor (ClientState) in clients_.
 //   - Backpressure: play()/ring_write_ wartet höchstens timeout_ms, wenn der
 //     Puffer voll ist und Clients lauschen; ohne Clients wird verworfen, damit
 //     die Pipeline (z.B. AirPlay-Empfang) nie steht.
@@ -295,7 +295,8 @@ void HttpAudioStreamSpeaker::loop() {
   if (now - last_stats >= STATS_INTERVAL_MS) {
     last_stats = now;
     if (this->clients_active_.load() > 0 || this->bytes_sent_.load() > 0) {
-      ESP_LOGI(TAG, "Clients: %u (gesamt %" PRIu64 ", langsam getrennt %" PRIu64 "), gesendet: %" PRIu64 " B, verworfen: %" PRIu64 " B",
+      ESP_LOGI(TAG, "Clients: %u (gesamt %" PRIu64 ", langsam getrennt %" PRIu64 "), gesendet: %" PRIu64
+                    " B, verworfen: %" PRIu64 " B",
                this->clients_active_.load(), this->clients_total_.load(), this->clients_slow_.load(),
                this->bytes_sent_.load(), this->bytes_discarded_.load());
     }
@@ -417,7 +418,7 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
     } else {
       method = head_part.substr(0, s1);
       const size_t s2 = head_part.find(' ', s1 + 1);
-      path = head_part.substr(s1 + 1, (s2 == std::string::npos) ? head_part.size() : s2) - s1 - 1);
+      path = head_part.substr(s1 + 1, (s2 == std::string::npos ? head_part.size() : s2) - s1 - 1);
     }
   }
   const size_t q = path.find('?');
