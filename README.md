@@ -34,6 +34,21 @@ Das Gerät taucht im Control Center des iPhones als AirPlay-Lautsprecher auf.
 - Diagnose-Sensoren (`decode_errors`, `output_drops`, `late_frames`) zeigen, ob
   das Setup stabil laeuft: alle sollten bei 0 bleiben.
 
+## Bauen unter Windows
+
+`esphome compile` darf **nicht aus Git Bash/MSYS** gestartet werden — der ESP-IDF-Installer
+bricht dann mit "MSys/Mingw is not supported" ab. Über PowerShell bauen:
+
+```powershell
+$env:MSYSTEM=""
+esphome compile airplay-usb.yaml
+```
+
+Die fertigen Artefakte liegen in `.esphome/build/airplay-usb/build/`:
+`airplay-usb.bin` (App, ~870 KB), `firmware.factory.bin`, `firmware.ota.bin`,
+`firmware.elf` (mit Symbolen). Die Partitionstabelle nutzt OTA-Dual-App
+(app0/app1 je 1.75 MB) + NVS.
+
 ## Quellen
 
 - https://github.com/inventor7777/ESPHome-AirPlay (AirPlay-Component, GPL-3.0)
