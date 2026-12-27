@@ -12,3 +12,6 @@ platformio.ini
 # Python
 __pycache__/
 *.pyc
+
+# Build-Log
+build.log
