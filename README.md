@@ -8,6 +8,9 @@ Es gibt **zwei koexistierende Ausgabe-Varianten** (eigene YAML je Variante):
 | **USB** | `airplay-usb.yaml` | externer USB-Soundkarte (UAC 1.0, z. B. CM108-Dongle) an OTG-Port |
 | **Gateway** | `airplay-gateway.yaml` | HTTP-Audio-Stream im LAN (Icecast/Internetradio-artig) |
 
+➜ **Jedes Gerät mit 2-Kanal-Ausgang kann Endpunkt sein** — inkl. USB-Docks/Hubs:
+siehe Abschnitt „Universelle Endpunkte“ unten.
+
 Beide nutzen dieselbe AirPlay-Component (`inventor7777/ESPHome-AirPlay`) und
 dasselbe Board (ESP32-S3 mit PSRAM, `framework: esp-idf`).
 
@@ -101,6 +104,47 @@ Das Gerät taucht im Control Center des iPhones als AirPlay-Lautsprecher auf.
   (WAV-Header wird aus der Speaker-Konfiguration erzeugt).
 - Diagnose-Sensoren (`decode_errors`, `output_drops`, `late_frames`) zeigen, ob
   das Setup stabil laeuft: alle sollten bei 0 bleiben.
+
+## Universelle Endpunkte: jedes Gerät mit 2-Kanal-Ausgang
+
+Das Projekt ist absichtlich hardware-offen auf der Ausgabeseite: AirPlay/RAOP
+liefert fest 44,1 kHz/16-bit/Stereo-PCM, und beide Varianten geben genau dieses
+Format heraus (Gateway: WAV-Header wird aus der Speaker-Konfiguration erzeugt;
+USB: Standard-UAC 1.0). **Jedes Gerät, das einen 2-Kanal-Ausgang hat, ist damit
+ein möglicher „Lautsprecher“** — parallel, bis `max_clients` (Default 4):
+
+| Endpunkt | Variante | Anbindung | Hinweise |
+|---|---|---|---|
+| PC/Laptop (Klinke **oder USB-Dock/Hub**) | Gateway | Browser → `http://airplay-gateway.local:8080/` oder VLC → Netzwerk-Stream | Siehe Dock-Abschnitt unten |
+| Smartphone/Tablet per USB-C-/Lightning-DAC | Gateway | Browser oder VLC-App am Gerät | DACs sind Standard-UAC, bus-powered meist ausreichend |
+| TV-Box/Streamer (Android, Kodi, VLC, Radio-App) | Gateway | URL-Eingabedialog des Players | jeder HTTP-fähige Player tut es |
+| Externe USB-Soundkarte direkt am ESP32 | USB | Karte → ESP32-OTG-Port (COM-Port bleibt frei für Flashen) | ESP32 ist hier USB-**Host**; beliebiger UAC-1.0-Dong |
+
+### USB-Docks/Hubs (Audio + HDMI + Netzwerk in einem) — was zu beachten ist
+
+- **Nur der Audio-Anteil wird genutzt.** Ein Dock, der USB-Audio, HDMI und
+  Ethernet kombiniert, wird vom Client-Betriebssystem als Standard-UAC-Audio
+  erkannt (WASAPI/CoreAudio/PulseAudio) — HDMI und LAN bleiben ungenutzt, es
+  braucht keine Treiber und nichts zu konfigurieren. Der Audio-Ausgang des Docks
+  ist damit einer der universellsten Endpunkte überhaupt.
+- **Samplerate:** Viele (günstige) Docks verhandeln 48 kHz statt 44,1 kHz.
+  Beim **Gateway** ist das harmlos: Der ESP32 sendet fest 44,1 kHz, das
+  Client-Betriebssystem resampelt bei Bedarf im Shared-Mode (Mixer) auf die
+  Gerättrate — optisch/akustisch transparent. Bei der **USB-Variante** (Karte
+  hängt am ESP32) muss falls nötig `sample_rate: 48000` gesetzt werden; dann
+  übernimmt der Resampler der Speaker-Pipeline.
+- **Versorgung (nur USB-Variante mit Hub):** hängt die Soundkarte hinter einem
+  passiven Hub am ESP32, kann die VBUS-Versorgung knapp werden → aktives Hub
+  bevorzugen. Der Hub selbst wird vom USB-Host des ESP32 nur als Verteiler
+  gesehen; gebunden wird ausschliesslich die Audio-Class-Interface.
+- **Komposite Geräte an der USB-Variante:** Wenn Dock *und* Soundkarte dasselbe
+ composite USB-Gerät sind (Audio+Video+NIC in einem Chip), kann der ESP32-UAC-
+  Host unter Umständen nur einen Teil des Komposit-Descriptors binden. Die
+  safe Kombination ist dann: **Gateway-Variante** auf dem ESP32, Dock als
+  Client-Gerät — das ist ohnehin der universellste Pfad.
+- **Gleichzeitige Endpunkte:** Der Gateway-Fanned bit-exakt an alle Clients
+  (per Simulation verifiziert); langsame Clients werden getrennt statt die
+  AirPlay-Pipeline zu blockieren.
 
 ## Bauen unter Windows
 
