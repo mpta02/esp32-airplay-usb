@@ -368,6 +368,79 @@ void HttpAudioStreamSpeaker::server_task_() {
   }
 }
 
+// ----- Mini-Web-UI (Player-Seite fuer "/") -----------------------------
+// Wird als Raw-String-Literal eingebettet; kein separates FS-Partition-Image noetig.
+// Der Browser de-chunked fetch() transparently, deshalb liest das JS einfach
+// den Rohe-P PCM-Stream (44-B-Header ueberspringen, dann Int16-LE Stereo).
+static const char INDEX_HTML[] = R"WEBUI(<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AirPlay Stream Gateway</title>
+<style>
+:root{color-scheme:dark}
+body{font-family:system-ui,sans-serif;background:#14161a;color:#eee;display:flex;flex-direction:column;align-items:center;gap:.9em;padding:2em 1em;margin:0}
+h1{font-size:1.3em;margin:0}
+button{font-size:1.3em;padding:.55em 2.2em;border-radius:2em;border:0;background:#d33;color:#fff;cursor:pointer}
+button:disabled{background:#444;cursor:default}
+#status{font-family:monospace;color:#8d8;min-height:1.4em;text-align:center}
+canvas{width:min(92vw,640px);height:90px;background:#000;border-radius:8px}
+small{color:#999;text-align:center}
+a{color:#6cf}
+</style></head><body>
+<h1>&#128266; AirPlay Stream Gateway</h1>
+<small>ESP32-S3 &middot; 44.1 kHz &middot; PCM 16-bit &middot; Stereo &mdash; Rohstream: <a href="/stream.wav">/stream.wav</a></small>
+<button id="btn">&#9654; Play</button>
+<div id="status">bereit &mdash; am Board AirPlay-ton abspielen, dann Play druecken</div>
+<canvas id="meter" width="640" height="90"></canvas>
+<small id="stats"></small>
+<script>
+const btn=document.getElementById('btn'),st=document.getElementById('status'),statsEl=document.getElementById('stats');
+const cv=document.getElementById('meter'),cx=cv.getContext('2d');
+let ac=null,sp=null,analyser=null,running=false,authHeader=null,bufQ=[];
+function setStat(s){st.textContent=s}
+async function loadStats(){try{const r=await fetch('/stats.json');if(!r.ok)return;const j=await r.json();
+statsEl.textContent='Clients aktiv: '+j.clients_active+' | gesamt: '+j.clients_total+' | langsam getrennt: '+j.clients_slow+' | gesendet: '+(j.bytes_sent/1048576).toFixed(1)+' MiB | verworfen: '+(j.bytes_discarded/1048576).toFixed(1)+' MiB';}catch(e){}}
+setInterval(loadStats,2000);loadStats();
+function draw(){requestAnimationFrame(draw);cx.fillStyle='#000';cx.fillRect(0,0,cv.width,cv.height);
+if(!analyser||!running)return;const d=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(d);
+cx.strokeStyle='#0f0';cx.lineWidth=2;cx.beginPath();
+for(let i=0;i<d.length;i++){const x=i/d.length*cv.width,y=d[i]/255*cv.height;i?cx.lineTo(x,y):cx.moveTo(x,y)}cx.stroke();}
+draw();
+function onaudio(e){const out=e.outputBuffer,L=out.getChannelData(0),R=out.getChannelData(1);
+let off=0;while(off<L.length&&bufQ.length){const c=bufQ[0];const take=Math.min(c.length,L.length-off);
+for(let i=0;i<take;i++){L[off+i]=c[i];R[off+i]=c[i]}
+if(take>=c.length)bufQ.shift();else bufQ[0]=c.slice(take);off+=take}
+while(off<L.length){L[off]=0;R[off]=0;off++}}
+function stop(){running=false;btn.innerHTML='&#9654; Play';
+if(sp){try{sp.disconnect();sp.onaudioprocess=null}catch(e){}sp=null}
+if(analyser){try{analyser.disconnect()}catch(e){}analyser=null}
+if(ac){try{ac.close()}catch(e){}ac=null}bufQ=[];setStat('gestoppt');}
+async function start(){
+if(running){stop();return}
+try{ac=new (window.AudioContext||window.webkitAudioContext)();
+const headers={};if(authHeader)headers['Authorization']=authHeader;
+const res=await fetch('/stream.wav',{headers});
+if(res.status===401){const u=prompt('Passwort? (Username egal)');if(u===null){stop();return}
+authHeader='Basic '+btoa(':'+u);bufQ=[];return start()}
+if(!res.ok||!res.body){setStat('Fehler: HTTP '+res.status);stop();return}
+analyser=ac.createAnalyser();analyser.fftSize=2048;
+sp=ac.createScriptProcessor(4096,1,1);sp.onaudioprocess=onaudio;
+sp.connect(analyser);analyser.connect(ac.destination);
+running=true;btn.innerHTML='&#9632; Stop';setStat('verbunden &mdash; hoere zu');bufQ=[];
+const reader=res.body.getReader();let headerSkipped=false;let leftover=new Uint8Array(0);
+try{for(;;){const r=await reader.read();if(r.done)break;
+const all=new Uint8Array(leftover.length+r.value.length);all.set(leftover);all.set(r.value,leftover.length);leftover=all;
+if(!headerSkipped){if(leftover.length<44)continue;headerSkipped=true;leftover=leftover.slice(44)}
+const usable=leftover.length-(leftover.length%2);const n=usable>>1;
+if(n>0){const f=new Float32Array(n);const dv=new DataView(leftover.buffer,leftover.byteOffset,usable);
+for(let i=0;i<n;i++)f[i]=dv.getInt16(i*2,true)/32768;bufQ.push(f);
+if(bufQ.length>200)bufQ.splice(0,bufQ.length-200)}
+leftover=leftover.slice(usable)}
+}catch(e){}
+if(running){setStat('Stream beendet &mdash; reconnect in 2 s');setTimeout(()=>{if(running){stop();start()}},2000)}
+}catch(e){setStat('Fehler: '+e);stop()}}
+btn.onclick=start;
+</script></body></html>)WEBUI";
+
 void HttpAudioStreamSpeaker::client_task_body_(int fd) {
   struct timeval rto{
       .tv_sec = (int)(HEADER_READ_TIMEOUT_MS / 1000),
@@ -423,6 +496,34 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
   }
   const size_t q = path.find('?');
   if (q != std::string::npos) path = path.substr(0, q);
+
+  // Mini-Web-UI: "/" und "/index.html" => Player-Seite; "/stats.json" => Statistik.
+  if (path == "/" || path == "/index.html") {
+    std::string page = "HTTP/1.1 200 OK\r\n"
+                       "Content-Type: text/html; charset=utf-8\r\n"
+                       "Cache-Control: no-cache\r\n"
+                       "Connection: close\r\n\r\n";
+    page.append(INDEX_HTML);
+    send_all(fd, page.data(), page.size());
+    client_done();
+    return;
+  }
+  if (path == "/stats.json") {
+    char json[320];
+    const int jn = snprintf(
+        json, sizeof(json),
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/json\r\n"
+        "Cache-Control: no-cache\r\n"
+        "Connection: close\r\n\r\n"
+        "{\"clients_active\":%u,\"clients_total\":%" PRIu64 ",\"clients_slow\":%" PRIu64
+        ",\"bytes_sent\":%" PRIu64 ",\"bytes_discarded\":%" PRIu64 "}",
+        (unsigned)this->clients_active_.load(), this->clients_total_.load(), this->clients_slow_.load(),
+        this->bytes_sent_.load(), this->bytes_discarded_.load());
+    send_all(fd, json, (size_t)jn);
+    client_done();
+    return;
+  }
 
   auto send_simple = [&fd](const char *status, const char *ctype, const char *extra) {
     std::string resp(status);
@@ -568,7 +669,7 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
     {
       std::lock_guard<std::mutex> lock(this->ring_mutex_);
       const uint64_t head = this->head_.load(std::memory_order_relaxed);
-      uint64_t cursor = client_state->cursor.load(std::memory_order_relaxed);
+      const uint64_t cursor = client_state->cursor.load(std::memory_order_relaxed);
       size_t take = std::min<size_t>(n, (size_t)(head - cursor));
       if (take == 0) continue;  // neuer Stand unter dem Lock
       // Wrap-aware kopieren

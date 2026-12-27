@@ -25,6 +25,26 @@ Clients: VLC (Medien → Netzwerk-Stream), Browser, Smartphone-Apps, Radio-Apps,
 Snapcast/LMS als weitere Sendekette denkbar. Der ESP32 agiert hier **nicht als
 Steuerungs-Server**, sondern nur als simpler Stream-Endpunkt.
 
+### Mini-Web-UI (eingebaut, keine Flash-Partition nötig)
+
+Ruft man `http://airplay-gateway.local:8080/` im Browser auf, liefert der
+selbe Server eine kleine Player-Seite (als Raw-String im Komponenten-Quelltext,
+deshalb kein separates FS-Image):
+
+| Pfad | Inhalt |
+|---|---|
+| `/`, `/index.html` | HTML-Player: Play/Stop, Pegel-Oszilloskop, Live-Statistik |
+| `/stats.json` | JSON-Zähler (Clients aktiv/gesamt/langsam, Bytes gesendet/verworfen) |
+| `<mount>` (Default `/stream.wav`) | der eigentliche Audio-Stream (unverändert) |
+
+Der Player dekodiert den Int16-PCM-Stream per `fetch()` + Web Audio
+(ScriptProcessorNode). Das funktioniert in Chrome/Edge/Firefox zuverlässig;
+iOS Safari kann Streaming-`fetch` je nach Version zickig sein — dort notfalls
+`/stream.wav` direkt in VLC/Sdatei-Apps öffnen. Die Seite selbst ist offen
+(LAN-Privatbetrieb); wenn `stream_password` gesetzt ist, fragt der Player beim
+Play-Klick nach dem Passwort und hängt es als Basic-Auth-AnHeader an den
+Stream-Fetch.
+
 Konfiguration (in `airplay-gateway.yaml`):
 
 | Option | Default | Bedeutung |
@@ -33,7 +53,7 @@ Konfiguration (in `airplay-gateway.yaml`):
 | `bits_per_sample` | 16bit | PCM |
 | `num_channels` | 2 | Stereo |
 | `port` | 8080 | HTTP-Port |
-| `mount` | /stream.wav | Pfad; alle anderen Pfade → 404 |
+| `mount` | /stream.wav | Stream-Pfad; `/` und `/stats.json` sind Fest-entrypoints, alles andere → 404 |
 | `max_clients` | 4 | gleichzeitige Lausche |
 | `buffer_size` | 65536 | Ringpuffer (wird auf Zweierpotenz, min. 64 KiB, aufgerundet) |
 | `stream_password` | — | optional Basic-Auth (Username egal) |
