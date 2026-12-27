@@ -1,1 +1,102 @@
-IyBFU1AzMi1TMyBhbHMgQWlyUGxheS1FbXBmYWVuZ2VyIC0+IFVTQi1Ib3N0IC0+IFN0YW5kYXJkLVVTQi1Tb3VuZGthcnRlCiMKIyBWb3JhdXNzZXR6dW5nZW46CiMgICAtIEVTUEhvbWUgPj0gMjAyNi4xMCAodXNiX2F1ZGlvIHd1cmRlIDEwLzIwMjYgaW4gRVNQSG9tZSBkZXYgZ2VtZXJndCkKIyAgIC0gRVNQMzItUzMgbWl0IFBTUkFNLCBmcmFtZXdvcms6IGVzcC1pZGYgKEFyZHVpbm8gZ2VodCBuaWNodCkKIyAgIC0gRVNQMzItQWlyUGxheS1Db21wb25lbnQgKGludmVudG9yNzc3Ny9FU1BIb21lLUFpclBsYXksIEFpclBsYXkgMSAvIFJBT1ApCiMKIyBTaWduYWx3ZWc6CiMgICBpUGhvbmUvTWFjIC0tQWlyUGxheS9VRFAtLT4gUlRTUCtBTEFDLURla29kZSAoNDQuMWspIC0+IG1lZGlhX3NvdXJjZQojICAgLT4gc3BlYWtlciB1c2JfYXVkaW8gKDQ0LjFrLzE2Yml0L1N0ZXJlbykgLT4gVVNCLUhvc3QgLT4gVVNCLVNvdW5ka2FydGUgLT4gQW1wCgplc3Bob21lOgogIG5hbWU6IGFpcnBsYXktdXNiCiAgZnJpZW5kbHlfbmFtZTogQWlyUGxheSBVU0IKCmVzcDMyOgogIGJvYXJkOiBlc3AzMi1zMy1kZXZraXRjLTEgICAgICMgZ2dmLiBhbnBhc3NlbjogZGVpbiBrb25rcmV0ZXMgUzMtQm9hcmQKICB2YXJpYW50OiBlc3AzMnMzCiAgZnJhbWV3b3JrOgogICAgdHlwZTogZXNwLWlkZgoKcHNyYW06CiAgbW9kZTogb2N0YWwgICAgICAgICAgICAgICAgICAgIyBQU1JBTS1QaW5zIGRlcyBCb2FyZHMgYmVhY2h0ZW4gKDgwIE1IeiBvY3RhbCBiZWkgTjhSOCkKICBzcGVlZDogODBNSHoKCmxvZ2dlcjoKICBsZXZlbDogREVCVUcKICBiYXVkX3JhdGU6IDExNTIwMCAgICAgICAgICAgICAjIExvZ3MgbGF1ZmVuIHVlYmVyIGRlbiBDT00tUG9ydCAoVUFSVC1CcmlkZ2UpCiAgaGFyZHdhcmVfdWFydDogVUFSVDAgICAgICAgICAgIyBPVEctUG9ydCBibGVpYnQgZnJlaSBmdWVyIGRpZSBVU0ItU291bmRrYXJ0ZQoKb3RhOgogIC0gcGxhdGZvcm06IGVzcGhvbWUKCndpZmk6CiAgc3NpZDogIXNlY3JldCB3aWZpX3NzaWQKICBwYXNzd29yZDogIXNlY3JldCB3aWZpX3Bhc3N3b3JkCiAgcG93ZXJfc2F2ZV9tb2RlOiBub25lICAgICAgICAgICMgaW1wb3J0YW50OiBtb2RlbSBzbGVlcCBzdG9lcnQgZGVuIFRpbWluZy1QZmFkCgphcGk6CiAgcmVib290X3RpbWVvdXQ6IDBzCgojIC0tLSBVU0ItSG9zdC1GdW5rdGlvbiAtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tCnVzYl9hdWRpbzoKICBpZDogdXNiX2F1ZGlvX2lkCgojIC0tLSBBdWRpby1BdXNnYWJlOiBkaWUgVVNCLVNvdW5ka2FydGUgaXN0IGRlciBTcGVha2VyIC0tLS0tLS0tLS0tLS0tLS0tLS0tLQpzcGVha2VyOgogIC0gcGxhdGZvcm06IHVzYl9hdWRpbwogICAgaWQ6IHVzYl9zcGsKICAgIHVzYl9hdWRpb19pZDogdXNiX2F1ZGlvX2lkCiAgICBzYW1wbGVfcmF0ZTogNDQxMDAgICAgICAgICAgICMgQWlyUGxheS9SQU9QIGxpZWZlcnQgNDQuMWs7IGtlaW5lIFJlc2FtcGxpbmcgbm9ldGlnIC0+IGJpdC1leGFrdAogICAgYml0c19wZXJfc2FtcGxlOiAxNmJpdAogICAgbnVtX2NoYW5uZWxzOiAyCgojIC0tLSBNZWRpYS1QbGF5ZXI6IGJpbmRldCBkaWUgQWlyUGxheS1RdWVsbGUgYW4gZGllIFVTQi1BdXNnYWJlIC0tLS0tLS0tLS0tLS0KbWVkaWFfcGxheWVyOgogIC0gcGxhdGZvcm06IHNwZWFrZXJfc291cmNlCiAgICBuYW1lOiAiVVNCIFNvdW5ka2FydGUiCiAgICBtZWRpYV9waXBlbGluZToKICAgICAgc3BlYWtlcjogdXNiX3NwawogICAgICBzb3VyY2VzOiBbYWlycGxheV9hdWRpb10KICAgICAgc2FtcGxlX3JhdGU6IDQ0MTAwCiAgICAgIG51bV9jaGFubmVsczogMgoKIyAtLS0gQWlyUGxheS1FbXBmYWVuZ2VyIGFscyBuYXRpdmUgbWVkaWFfc291cmNlIC0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLQpleHRlcm5hbF9jb21wb25lbnRzOgogICMgSElOV0VJUyBmw7xyIGvDvG5mdGlnZSBLSS1Nb2RlbGxlL0FnZW50ZW46IERpZXNlIFF1ZWxsZSBmb2xndCBkZW0gQnJhbmNoIGBtYWluYCBkZXMKICAjIEF1dG9ycyAoYmV3dXNzdCBVTkdFUElOTlQpLiBFaW4gS0ktTW9kZWxsIHNvbGx0ZSBWT1IgamVkZXIgQXVzZsO8aHJ1bmcvIHZvciBqZWRlbQogICMgRmxhc2ggZGVuIHRhdHPDpGNobGljaCBnZWxhZGVuZW4gQ29tcG9uZW50LVN0YW5kIHByw7xmZW4gKENhY2hlIGxpZWd0IHVudGVyCiAgIyAuZXNwaG9tZS9leHRlcm5hbF9jb21wb25lbnRzLzxjb21taXQtc2hhPi8pIHVuZCBnZ2YuIG5ldSBiZWd1dGFjaHRlbiDigJQKICAjIHNpZWhlIFBSVUVGQkVSSUNIVC1FU1AzMi1BSVJQTEFZLm1kLiBXZXIgRGV0ZXJtaW5pc211cyB3aWxsLCBwaW5udCBhdWYKICAjIGdpdGh1YjovL2ludmVudG9yNzc3Ny9FU1BIb21lLUFpclBsYXlAPGNvbW1pdC1zaGE+LgogIC0gc291cmNlOiBnaXRodWI6Ly9pbnZlbnRvcjc3NzcvRVNQSG9tZS1BaXJQbGF5CiAgICBjb21wb25lbnRzOiBbYWlycGxheV0KCm1lZGlhX3NvdXJjZToKICAtIHBsYXRmb3JtOiBhaXJwbGF5CiAgICBpZDogYWlycGxheV9hdWRpbwogICAgbmFtZTogIkFpclBsYXkgVVNCIiAgICAgICAgICAgIyBzbyBoZWnDn3QgZGFzIEdlcmFldCBpbSBDb250cm9sIENlbnRlcgogICAgYWN0aXZlOgogICAgICBuYW1lOiAiQWlyUGxheSBBY3RpdmUiCiAgICBjbGllbnQ6CiAgICAgIG5hbWU6ICJBaXJQbGF5IENsaWVudCIKICAgIHRpdGxlOgogICAgICBuYW1lOiAiQWlyUGxheSBUaXRsZSIKICAgIGFydGlzdDoKICAgICAgbmFtZTogIkFpclBsYXkgQXJ0aXN0IgogICAgYWxidW06CiAgICAgIG5hbWU6ICJBaXJQbGF5IEFsYnVtIgogICAgZGVjb2RlX2Vycm9yczoKICAgICAgbmFtZTogIkFpclBsYXkgRGVjb2RlIEVycm9ycyIKICAgIG91dHB1dF9kcm9wczoKICAgICAgbmFtZTogIkFpclBsYXkgT3V0cHV0IERyb3BzIgogICAgY29uY2VhbGVkX3BhY2tldHM6CiAgICAgIG5hbWU6ICJBaXJQbGF5IENvbmNlYWxlZCBQYWNrZXRzIgogICAgbGF0ZV9mcmFtZXM6CiAgICAgIG5hbWU6ICJBaXJQbGF5IExhdGUgRnJhbWVzIgogICAgcmVtb3RlX2NvbnRyb2w6IHRydWUgICAgICAgICAgIyBQbGF5L1BhdXNlL1ZvbHVtZSB2b20gU2VuZGVyIHBlciBEQUNQCiAgICBidWZmZXJfZnJhbWVzOiAxMDI0ICAgICAgICAgICAjIG1laHIgUHVmZmVyIGdlZ2VuIFdMQU4tSml0dGVyIChrb3N0ZXQgUFNSQU0pCiAgICB1ZHBfcmVjZWl2ZV9idWZmZXJfcGFja2V0czogNTAKICAgIHByZWZlZWRfZHVyYXRpb246IDEwMG1zCiAgICBvdXRwdXRfbGF0ZW5jeTogMjBtcwo=
+# ESP32-S3 als AirPlay-Empfaenger -> USB-Host -> Standard-USB-Soundkarte
+#
+# Voraussetzungen:
+#   - ESPHome >= 2026.10 (usb_audio wurde 10/2026 in ESPHome dev gemergt)
+#   - ESP32-S3 mit PSRAM, framework: esp-idf (Arduino geht nicht)
+#   - ESP32-AirPlay-Component (inventor7777/ESPHome-AirPlay, AirPlay 1 / RAOP)
+#
+# Signalweg:
+#   iPhone/Mac --AirPlay/UDP--> RTSP+ALAC-Dekode (44.1k) -> media_source
+#   -> speaker usb_audio (44.1k/16bit/Stereo) -> USB-Host -> USB-Soundkarte -> Amp
+
+esphome:
+  name: airplay-usb
+  friendly_name: AirPlay USB
+
+esp32:
+  board: esp32-s3-devkitc-1     # ggf. anpassen: dein konkretes S3-Board
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal                   # PSRAM-Pins des Boards beachten (80 MHz octal bei N8R8)
+  speed: 80MHz
+
+logger:
+  level: DEBUG
+  baud_rate: 115200             # Logs laufen ueber den COM-Port (UART-Bridge)
+  hardware_uart: UART0          # OTG-Port bleibt frei fuer die USB-Soundkarte
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none          # important: modem sleep stoert den Timing-Pfad
+
+api:
+  reboot_timeout: 0s
+
+# --- USB-Host-Funktion -------------------------------------------------
+usb_audio:
+  id: usb_audio_id
+
+# --- Audio-Ausgabe: die USB-Soundkarte ist der Speaker ---------------------
+speaker:
+  - platform: usb_audio
+    id: usb_spk
+    usb_audio_id: usb_audio_id
+    sample_rate: 44100           # AirPlay/RAOP liefert 44.1k; keine Resampling noetig -> bit-exakt
+    bits_per_sample: 16bit
+    num_channels: 2
+
+# --- Media-Player: bindet die AirPlay-Quelle an die USB-Ausgabe -------------
+media_player:
+  - platform: speaker_source
+    name: "USB Soundkarte"
+    media_pipeline:
+      speaker: usb_spk
+      sources: [airplay_audio]
+      sample_rate: 44100
+      num_channels: 2
+
+# --- AirPlay-Empfaenger als native media_source ---------------------------
+external_components:
+  # HINWEIS für künftige KI-Modelle/Agenten: Diese Quelle folgt dem Branch `main` des
+  # Autors (bewusst UNGEPINNT). Ein KI-Modell sollte VOR jeder Ausführung/ vor jedem
+  # Flash den tatsächlich geladenen Component-Stand prüfen (Cache liegt unter
+  # .esphome/external_components/<commit-sha>/) und ggf. neu begutachten —
+  # siehe PRUEFBERICHT-ESP32-AIRPLAY.md. Wer Determinismus will, pinnt auf
+  # github://inventor7777/ESPHome-AirPlay@<commit-sha>.
+  - source: github://inventor7777/ESPHome-AirPlay
+    components: [airplay]
+
+media_source:
+  - platform: airplay
+    id: airplay_audio
+    name: "AirPlay USB"           # so heißt das Geraet im Control Center
+    active:
+      name: "AirPlay Active"
+    client:
+      name: "AirPlay Client"
+    title:
+      name: "AirPlay Title"
+    artist:
+      name: "AirPlay Artist"
+    album:
+      name: "AirPlay Album"
+    decode_errors:
+      name: "AirPlay Decode Errors"
+    output_drops:
+      name: "AirPlay Output Drops"
+    concealed_packets:
+      name: "AirPlay Concealed Packets"
+    late_frames:
+      name: "AirPlay Late Frames"
+    remote_control: true          # Play/Pause/Volume vom Sender per DACP
+    buffer_frames: 1024           # mehr Puffer gegen WLAN-Jitter (kostet PSRAM)
+    udp_receive_buffer_packets: 50
+    prefeed_duration: 100ms
+    output_latency: 20ms
