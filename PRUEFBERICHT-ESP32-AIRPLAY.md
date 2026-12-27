@@ -239,3 +239,44 @@ kann via Gateway-Stream Endpunkt sein, parallel bis `max_clients`. Dock-Szenario
 (USB-Audio + HDMI + LAN in einem) dokumentiert: nur Audio-Anteil wird genutzt,
 48-kHz-Docks sind beim Gateway harmlos (Client-OS resampelt); Composite-Grenze der
 USB-Variante dokumentiert (dann Gateway-Pfad waehlen).
+
+
+## 10 Nachtrag 5: USB-Variante live verifiziert, Sichtbarkeits-Sensoren korrigiert, Netzwerk-Log-Weg (2026-12-28)
+
+**Live-Check abgeschlossen (offener Blocker aus dem Handoff):** mDNS loest auf
+(`airplay-usb.local` -> 192.168.222.120), Ping ok, API-Port 6053 offen.
+Die USB-Variante laeuft. Das „stille COM4" ist damit irrelevant fuer die
+Funktionsueberpruefung: alle Zustaende sind ueber die native API lesbar.
+
+**Sichtbarkeits-Sensoren inhaltlich korrigiert (airplay-usb.yaml):**
+Der binäre Sensor las bisher `!is_stopped()` — das meldet faelschlich
+„getrennt", wenn die Karte eingesteckt ist, aber gerade nichts laeuft
+(State ist dann STATE_STOPPED, obwohl das Geraet physisch da ist).
+Neu: `USBAudio::is_speaker_available()` (oeffentlich, usb_audio.h) — true,
+sobald ein UAC-Geraet geoeffnet ist, AUCH im Idle; false bei Hot-Unplug.
+Der Text-Sensor kombiniert beide Ebenen und hat jetzt drei klar
+unterscheidbare Zustaende: `getrennt/abgelehnt` /
+`verbunden — idle (warte auf Quelle)` / `verbunden — laeuft`.
+Uebersetzt: `scripts/api_monitor.py` zeigt nach dem Reflash korrekt
+„getrennt/abgelehnt" (Karte abwesend) — live bestaetigt.
+
+**Netzwerk-Log statt Serial (neues Skript `scripts/api_logs.py`):**
+SubscribeLogsRequest liefert die Geraete-Logs direkt ans PC.
+**Fallstrick dokumentiert:** ohne `log_level`-Argument bleibt die
+Subscription auf LOG_LEVEL_NONE (proto3-Default 0), und das Geraet
+filtert dann ALLES heraus (api_connection.cpp: `flags_.log_subscription
+= msg.level`; api_server.cpp: `subscription >= level`). Mit
+`log_level=LOG_LEVEL_DEBUG` funktionierte der Feed sofort
+(bestaetigt via dump_config-Test: Boot-Zeilen, „USB Audio: Device
+connected: NO").
+
+**Neue Werkzeuge (AI2 `scripts/`):** `api_monitor.py` (Entitaeten +
+live Aenderungen), `api_logs.py` (Netzwerk-Log), `check_usb.ps1`
+(mDNS/Ping/Port), plus Wegwerf-Tests `test_dumpconfig.py` /
+`test_logfeed.py` (nur Ableitung, kein Repo-Inhalt).
+
+**Offen fuer naechste Session:** Hot-Plug-Hoertest mit der echten alten
+USB-Soundkarte (Karte muss eingesteckt werden; `api_monitor.py` laufen
+lassen und Ein-/Ausstecken beobachtet werden); F3 (44,1 vs 48 kHz) bei
+der echten Karte; Repo-Visibilitaet (Nutzer hat Oeffentlichung freigegeben,
+Repo steht aktuell auf private — Oeffentlichung ausstehend oder zurueckgestellt).
