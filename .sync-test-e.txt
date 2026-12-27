@@ -1,5 +1,0 @@
-**Fix (http_audio_stream.cpp, INDEX_HTML):** Node als (4096,2,2); Dekodierung liest
-echte Int16-L/R-Paare; `new AudioContext({sampleRate:44100})` (mit Fallback) +
-`resume()` bei suspended; Statuszeilen mit echtem „—" statt HTML-Entity.
-**Verifikation:** Headless-Edge via CDP: null JS-Exceptions, Status „verbunden —
-hoere zu"; Stream-Capture bit-stabil; Hörtest durch den Nutzer: Ton OK.
