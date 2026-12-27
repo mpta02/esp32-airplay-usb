@@ -1,0 +1,14 @@
+# WLAN-Zugaenge bleiben lokal, niemals ins Repo
+secrets.yaml
+
+# ESPHome/PlatformIO build artifacts
+.esphome/
+.pioenvs/
+.piolibdeps/
+platformio.ini
+*.bin
+*.elf
+
+# Python
+__pycache__/
+*.pyc
