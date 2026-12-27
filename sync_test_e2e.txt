@@ -1,0 +1,3 @@
+// Test: escape-ueberprufung
+"quote" backslash \ umlauts aeoeue ssTZ grussliste
+Zeile 2 mit "doppelten" Quotes und \ am Zeilenende
