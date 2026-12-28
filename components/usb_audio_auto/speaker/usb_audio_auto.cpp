@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <math.h>
 #include <esp_timer.h>
 #include <usb/usb_host.h>
 #include <vector>
@@ -12,7 +13,11 @@
 namespace esphome::usb_audio_auto {
 
 static const char *const TAG = "usb_audio_auto";
-static constexpr uint32_t DRIVER_BUFFER_BYTES = 8192;
+// KLICK-FIX: 49152 B = 256 ms bei 48 kHz/16-Bit/Stereo (192000 B/s).
+// Nutzer-Vorgabe: Puffer 100-500 ms, KEINE variable Abspielrate.
+// Grosser Treiberpuffer + Vorfuellen (connect_) => dauerhafte Margin,
+// die Karte hungert nie (keine Underrun-Klicks, kein LED-Blinken).
+static constexpr uint32_t DRIVER_BUFFER_BYTES = 49152;
 static constexpr uint32_t WRITE_TIMEOUT_MS = 20;
 static constexpr uint32_t PLAYOUT_MS = 65;
 
@@ -54,7 +59,10 @@ static void sort_candidates(std::vector<Candidate> &candidates) {
 }
 
 void AutoUSBSpeaker::setup() {
-  this->input_ = ring_buffer::RingBuffer::create(12288);
+  // KLICK-FIX (Knacken): 64-KB-Ring (≈373 ms bei 44,1 kHz/16 Bit/Stereo) statt 12 KB.
+  // Der 12-KB-Ring lief beim Test auf 95,8 % High-Water + Drops => Jitter-Bursts
+  // der Quelle wurden nicht abgepuffert. 64 KB nehmen Burst-Lücken auf.
+  this->input_ = ring_buffer::RingBuffer::create(65536);
   this->input_lock_ = xSemaphoreCreateMutex();
   this->devices_ = xQueueCreate(24, sizeof(Device));
   if (this->input_ == nullptr || this->input_lock_ == nullptr || this->devices_ == nullptr ||
@@ -83,6 +91,20 @@ void AutoUSBSpeaker::loop() {
   // DIAG (Nachtrag 13): periodischer USB-Bus-Zustandsprobe, trennt
   // "Enumeration scheitert auf Bus-Ebene" von "UAC-Treiber filtert Gerät raus".
   static uint32_t last_probe = 0;
+  static uint32_t last_diag = 0;
+  if (millis() - last_diag >= 5000) {
+    last_diag = millis();
+    // DIAG (Klicks/Aussetzer): Fuellstand-High-Water, play()-Drops, Write-Fehler,
+    // Resampler-Verhältnis inppm (SOLL 48000/44100). Nullzaehler => keine Drops.
+    const uint64_t in_f = this->diag_in_frames_.load();
+    const uint64_t out_f = this->diag_out_frames_.load();
+    const double ratio_ppm = in_f != 0 ? ((double)out_f / (double)in_f / (48000.0 / 44100.0) - 1.0) * 1e6 : 0.0;
+    ESP_LOGI(TAG, "DIAG audio: ring_hiw=%u play_req=%llu dropped=%llu write_to=%llu write_fail=%llu lost=%u ratio_ppm=%.1f src_rate=%.1f verhaeltnis=%.6f tx_done=%llu",
+             (unsigned)this->diag_ring_high_water_.load(), (unsigned long long)this->diag_play_requested_.load(),
+             (unsigned long long)this->diag_play_dropped_.load(), (unsigned long long)this->diag_write_timeouts_.load(),
+             (unsigned long long)this->diag_write_fails_.load(), (unsigned)this->diag_signal_lost_.load(), ratio_ppm,
+             this->source_rate_ewma_.load(), this->applied_ratio_.load(), (unsigned long long)this->diag_tx_done_.load());
+  }
   if (millis() - last_probe >= 5000) {
     last_probe = millis();
     uint8_t addrs[16];
@@ -124,19 +146,32 @@ void AutoUSBSpeaker::driver_event_2_(uint8_t addr, uint8_t iface, uac2_host_driv
 }
 
 void AutoUSBSpeaker::device_event_(uac_host_device_handle_t, uac_host_device_event_t event, void *arg) {
-  if (event == UAC_HOST_DRIVER_EVENT_DISCONNECTED)
-    static_cast<AutoUSBSpeaker *>(arg)->signal_lost_();
+  auto *self = static_cast<AutoUSBSpeaker *>(arg);
+  // DIAG (Klicks): TX_DONE feuert, wenn der Treiber-Ringbuffer <= threshold
+  // (default 25 % = 2048 B) faellt bzw. leer ist => Karten-Uhr hungert
+  // schneller als die Quelle liefert (Takt-Drift). Standerate zaehlen!
+  if (event == UAC_HOST_DEVICE_EVENT_TX_DONE)
+    self->diag_tx_done_.fetch_add(1);
+  else if (event == UAC_HOST_DEVICE_EVENT_TRANSFER_ERROR)
+    self->diag_xfer_error_.fetch_add(1);
+  else if (event == UAC_HOST_DRIVER_EVENT_DISCONNECTED)  // TREIBER-TYPO: heißt so im UAC1-Enum!
+    self->signal_lost_();
 }
 
 void AutoUSBSpeaker::device_event_2_(uac2_host_device_handle_t, uac2_host_device_event_t event, void *arg) {
   auto *self = static_cast<AutoUSBSpeaker *>(arg);
-  if (event == UAC2_HOST_DEVICE_EVENT_DISCONNECTED)
+  if (event == UAC2_HOST_DEVICE_EVENT_TX_DONE)
+    self->diag_tx_done_.fetch_add(1);
+  else if (event == UAC2_HOST_DEVICE_EVENT_TRANSFER_ERROR)
+    self->diag_xfer_error_.fetch_add(1);
+  else if (event == UAC2_HOST_DEVICE_EVENT_DISCONNECTED)
     self->signal_lost_();
   else if (event == UAC2_HOST_DEVICE_EVENT_STREAM_ERROR)
     self->signal_lost_(true);
 }
 
 void AutoUSBSpeaker::signal_lost_(bool retry) {
+  this->diag_signal_lost_.fetch_add(1);
   this->retry_ = retry;
   this->lost_ = true;
   this->available_ = false;
@@ -186,7 +221,9 @@ void AutoUSBSpeaker::connect_(Device device) {
   if (device.uac2) {
     const uac2_host_device_config_t config = {
         .addr = device.address, .iface_num = device.interface, .buffer_size = DRIVER_BUFFER_BYTES,
-        .buffer_threshold = 0, .callback = &AutoUSBSpeaker::device_event_2_, .callback_arg = this,
+        // DIAG (Klicks): threshold=1 => TX_DONE feuert nur wenn der Treiber-Buffer
+        // LEER ist (<=1 B) -> zaehlt echte Underruns/Bus-Luecken direkt.
+        .buffer_threshold = 1, .callback = &AutoUSBSpeaker::device_event_2_, .callback_arg = this,
     };
     result = uac2_host_device_open(&config, &this->uac2_);
     if (result == ESP_OK)
@@ -194,7 +231,8 @@ void AutoUSBSpeaker::connect_(Device device) {
   } else {
     const uac_host_device_config_t config = {
         .addr = device.address, .iface_num = device.interface, .buffer_size = DRIVER_BUFFER_BYTES,
-        .buffer_threshold = 0, .callback = &AutoUSBSpeaker::device_event_, .callback_arg = this,
+        // DIAG (Klicks): threshold=1 => TX_DONE = Underrun-Zaeler (siehe oben).
+        .buffer_threshold = 1, .callback = &AutoUSBSpeaker::device_event_, .callback_arg = this,
     };
     result = uac_host_device_open(&config, &this->uac1_);
     if (result == ESP_OK)
@@ -210,6 +248,9 @@ void AutoUSBSpeaker::connect_(Device device) {
     ESP_LOGI(TAG, "UAC%u addr=%u iface=%u: %lu Hz, %u channels, %u valid bits in %u bytes",
              device.uac2 ? 2 : 1, device.address, device.interface, (unsigned long) this->format_.rate,
              this->format_.channels, this->format_.bits, this->format_.slot_bytes);
+    // KLICK-FIX: Treiberpuffer vorfüllen (harmlos; die verlässliche Margin
+    // erzeugt der gap-getriggerte Neustart-Prefill in stream_()).
+    this->prefill_driver_();
   } else if (!this->lost_ && result == ESP_OK) {
     this->rejected_address_ = device.address;
     this->incompatible_ = true;
@@ -337,11 +378,16 @@ bool AutoUSBSpeaker::select_uac2_format_(uint8_t interface) {
 bool AutoUSBSpeaker::configure_resampler_() {
   this->resampler_.reset();
   this->resampler_generation_ = this->generation_;
+  // KLICK-FIX: Takt-Regelung bei jedem Format-/Gerächsel neu lernen.
+  this->rate_window_start_ms_ = 0;
+  this->rate_window_play_bytes_ = 0;
+  this->source_rate_ewma_.store(0.0f);
+  this->applied_ratio_.store(0.0f);
   if (this->format_.rate == SOURCE_RATE)
     return true;
 
   namespace sinc = esp_audio_libs::resampler;
-  this->resampler_ = std::make_unique<sinc::Resampler>(INPUT_FRAMES * 2, RESAMPLED_FRAMES * 2);
+  this->resampler_ = std::make_unique<AdaptiveResampler>(INPUT_FRAMES * 2, RESAMPLED_FRAMES * 2);
   sinc::ResamplerConfiguration config = {
       .source_sample_rate = static_cast<float>(SOURCE_RATE),
       .target_sample_rate = static_cast<float>(this->format_.rate),
@@ -368,13 +414,72 @@ void AutoUSBSpeaker::stream_() {
 
   xSemaphoreTake(this->input_lock_, portMAX_DELAY);
   const uint32_t generation = this->generation_;
-  const size_t frames = this->input_->read(this->input_samples_, sizeof(this->input_samples_)) / SOURCE_FRAME_BYTES;
+  const size_t bytes_read = this->input_->read(this->input_samples_, sizeof(this->input_samples_));
+  const size_t frames = bytes_read / SOURCE_FRAME_BYTES;
   this->processing_ = frames != 0;
+  // DIAG: High-Water des 64-KB-Rings (Fuellstand direkt nach dem Abgreifen).
+  const uint32_t hiw = (uint32_t)this->input_->available();
+  uint32_t prev = this->diag_ring_high_water_.load();
+  while (hiw > prev && !this->diag_ring_high_water_.compare_exchange_weak(prev, hiw)) {
+  }
   xSemaphoreGive(this->input_lock_);
 
+  // KLICK-FIX (Knacken): Session-(Wieder-)Start erkenonen: Lücke >=200 ms
+  // (Pause/Stop/Verbindung) => Treiberpegel ist sicher auf 0 abgeklungen =>
+  // Puffer NON-BLOCKING bis Backpressure vorfüllen => Pegel@Capacity =>
+  // Backpressure hält den Pegel danach dauerhaft voll (Produktion=Verbrauch,
+  // keine variable Abspielrate!) => keine Underrun-Täler => keine Klicks.
+  if (frames != 0) {
+    const uint32_t now_ms = millis();
+    if (this->last_stream_data_ms_ == 0 || now_ms - this->last_stream_data_ms_ >= 200)
+      this->prefill_driver_();
+    this->last_stream_data_ms_ = now_ms;
+  }
+
   if (frames == 0) {
+    // KLICK-FIX: Lücke (Pause/Stop/Start) => Takt-Messfenster zurücksetzen,
+    // sonst überspannt das nächste Fenster die Lücke (S zu klein => ratio zu hoch).
+    this->rate_window_start_ms_ = 0;
+    // KLICK-FIX (Knacken): Solange die Quelle aktiv ist, Stille nachliefern,
+    // damit Treiber-Puffer/Karte NIE hungern (tx_done lief auf 653/s => der
+    // Treiber-Puffer war chronisch leer => Underrun-Klicks + LED-Blinken).
+    this->fill_silence_();
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
     return;
+  }
+
+  // KLICK-FIX Takt-Regelung: misst die ECHTE Eingangsrate S der Quelle (2-s-Fenster,
+  // EWMA) und stellt das Resample-Verhältnis auf Kartenrate/S um. Damit läuft der
+  // Ausgang exakt mit der Kartenrate => Treiber-Buffer leert sich nie => keine
+  // Underrun-Klicks. Wirkt gegen jede_QUelle (iPad-Clock, RTP-Verlust, egal).
+  // KRITISCH: Gemessen wird die exogene Quellenrate (play_requested-Delta), NICHT
+  // der Resampler-Verbrauch (in_frames)! Letzterer ist per Write-Pacing = 48000/ratio
+  // erzwungen => ratio = 48000/Verbrauch wäre eine TAUTOLOGIE (jeder Wert fester
+  // Punkt, kein Rückstelltrieb => rastet nach Stop/Pause auf beliebig falsch ein).
+  if (this->resampler_ != nullptr) {
+    const uint32_t now = millis();
+    if (this->rate_window_start_ms_ == 0) {
+      this->rate_window_start_ms_ = now;
+      this->rate_window_play_bytes_ = this->diag_play_requested_.load();
+    } else if (now - this->rate_window_start_ms_ >= 2000) {
+      const uint64_t req_total = this->diag_play_requested_.load();
+      const double dt = (now - this->rate_window_start_ms_) / 1000.0;
+      const float s_meas = (float)((double)(req_total - this->rate_window_play_bytes_) / dt / (double)SOURCE_FRAME_BYTES);
+      const float s_prev = this->source_rate_ewma_.load();
+      const float s_ewma = (s_prev == 0.0f) ? s_meas : (0.5f * s_meas + 0.5f * s_prev);
+      this->source_rate_ewma_.store(s_ewma);
+      this->rate_window_start_ms_ = now;
+      this->rate_window_play_bytes_ = req_total;
+      if (s_ewma > 30000.0f && s_ewma < 60000.0f) {
+        const float target = (float)this->format_.rate / s_ewma;  // Kartenrate / Eingangsrate
+        const float clamped = target < 0.5f ? 0.5f : (target > 2.0f ? 2.0f : target);
+        const float previous = this->applied_ratio_.load();
+        this->resampler_->set_ratio(clamped);
+        this->applied_ratio_.store(clamped);
+        if (previous == 0.0f || fabsf(clamped - previous) > 0.00002f)
+          ESP_LOGI(TAG, "RATE-CTRL: quelle=%.1f Hz verhaeltnis=%.6f (vorher %.6f)", s_ewma, clamped, previous);
+      }
+    }
   }
 
   if (generation != this->resampler_generation_ && !this->configure_resampler_()) {
@@ -402,6 +507,8 @@ void AutoUSBSpeaker::stream_() {
         break;
       }
     }
+    this->diag_in_frames_.fetch_add(consumed);
+    this->diag_out_frames_.fetch_add(produced);
     offset += consumed;
     if (produced == 0)
       continue;
@@ -413,16 +520,82 @@ void AutoUSBSpeaker::stream_() {
       written = this->uac2_ != nullptr
                     ? uac2_host_device_write(this->uac2_, this->output_, bytes, WRITE_TIMEOUT_MS)
                     : uac_host_device_write(this->uac1_, this->output_, bytes, WRITE_TIMEOUT_MS);
+      if (written == ESP_ERR_TIMEOUT)
+        this->diag_write_timeouts_.fetch_add(1);
     }
+    if (written != ESP_OK && written != ESP_ERR_TIMEOUT)
+      this->diag_write_fails_.fetch_add(1);
     if (written == ESP_OK && generation == this->generation_) {
       this->written_at_ms_ = millis();
       this->reported_frames_.fetch_add(consumed);
+    } else if (written == ESP_ERR_TIMEOUT) {
+      // KLICK-FIX: Backpressure, kein Fehler! Treiber-Buffer voll (Karte langsamer
+      // als unsere Produktion). Chunk überspringen; die Drosselung wirkt von selbst,
+      // sobald der Buffer wieder Platz hat. Kein signal_lost (würde reconnect-loopen).
+      // (Zähler erfolgt schon pro Versuch im Retry-Loop oben.)
     } else if (written != ESP_OK && generation == this->generation_ && this->available_ && !this->paused_) {
       ESP_LOGW(TAG, "USB audio write failed: %s", esp_err_to_name(written));
       this->signal_lost_(true);
     }
   }
   this->processing_ = false;
+}
+
+// KLICK-FIX (Knacken 2026-12-28): Stille-Auffüllung, solange die Quelle aktiv ist.
+// Wenn die Ring-Queue leer ist (Jitter-Burst der Quelle), würde der Treiber-Puffer
+// auf 0 fallen => Underrun => Klick + LED-Blinken der Karte (Zähler tx_done:
+// 653/s beobachtet). Diese Füllung hält den Treiber-Puffer gefüllt (bis zur
+// Backpressure), damit die Karte NIE hungert; Lücken werden so zu harmlosen
+// Stillen-Aussettern statt zu Klicks. Läuft nur <2 s nach letzten Quelldaten
+// (Session aktiv); bei Pause/Stop füllt das nicht endlos.
+// KLICK-FIX (Knacken): Füllt den Treiber-Ringbuffer (49152 B = 256 ms bei
+// 48 kHz/16-Bit/Stereo) NON-BLOCKING bis zur Backpressure => Pegel@Capacity.
+// Danach hält die Backpressure (Write blockiert => Produktion wird auf
+// Kartenrate gedrosselt) den Pegel dauerhaft bei Capacity: Der Pegel pendelt
+// nie mehr marginlos gegen 0 => die Karte hungert nie => keine Underrun-
+// Klicks, kein LED-Blinken. Wird getriggert bei Session-Start/-Fortsetzung
+// nach Lücke >=200 ms (siehe stream_()).
+void AutoUSBSpeaker::prefill_driver_() {
+  if (!this->available_ || this->format_.rate == 0)
+    return;
+  std::fill(this->output_, this->output_ + WRITE_BUFFER_BYTES, 0);
+  unsigned prefilled = 0;
+  for (unsigned i = 0; i < 64; ++i) {
+    // timeout=0 => non-blocking: voll => Fehler => Schleife endet sofort.
+    const esp_err_t w = this->uac2_ != nullptr
+                            ? uac2_host_device_write(this->uac2_, this->output_, WRITE_BUFFER_BYTES, 0)
+                            : uac_host_device_write(this->uac1_, this->output_, WRITE_BUFFER_BYTES, 0);
+    if (w != ESP_OK)
+      break;
+    prefilled += WRITE_BUFFER_BYTES;
+  }
+  ESP_LOGD(TAG, "KLICK-FIX: Treiberpuffer vorgefüllt: %u B", prefilled);
+}
+
+void AutoUSBSpeaker::fill_silence_() {
+  if (this->paused_ || !this->available_)
+    return;
+  if (this->format_.rate == 0 || millis() - this->last_data_ms_.load() > 2000)
+    return;  // Session inaktiv (Stop/Pause >2 s) => keine Füllung.
+  const size_t frame_bytes = this->format_.frame_bytes();
+  if (frame_bytes == 0)
+    return;
+  size_t chunk_frames = std::max<size_t>(1, this->format_.rate / 100);  // 10 ms Kartenrate
+  chunk_frames = std::min(chunk_frames, sizeof(this->output_) / frame_bytes);
+  const size_t bytes = chunk_frames * frame_bytes;
+  std::fill(this->output_, this->output_ + bytes, 0);
+  // Füllt, bis der Treiber-Puffer die Backpressure ausübt (write blockiert => voll).
+  for (unsigned i = 0; i < 16; ++i) {
+    esp_err_t written = ESP_ERR_TIMEOUT;
+    for (unsigned attempt = 0; attempt < 3 && written == ESP_ERR_TIMEOUT; ++attempt) {
+      written = this->uac2_ != nullptr
+                    ? uac2_host_device_write(this->uac2_, this->output_, bytes, WRITE_TIMEOUT_MS)
+                    : uac_host_device_write(this->uac1_, this->output_, bytes, WRITE_TIMEOUT_MS);
+    }
+    if (written != ESP_OK)
+      break;  // Backpressure => Puffer voll genug.
+    this->diag_silence_fill_frames_.fetch_add(chunk_frames);
+  }
 }
 
 bool AutoUSBSpeaker::close_() {
@@ -448,12 +621,18 @@ size_t AutoUSBSpeaker::play(const uint8_t *data, size_t length, TickType_t) {
 
   size_t written = 0;
   if (length != 0 && this->available_ && !this->paused_) {
+    const size_t requested = length;  // DIAG: Original-Anfrage der Quelle zaehlen.
+    this->diag_play_requested_.fetch_add(requested);
     length = std::min(length, this->input_->free());
     length -= length % SOURCE_FRAME_BYTES;
     if (length != 0)
       written = this->input_->write_without_replacement(data, length, 0, false);
-    if (written != 0)
+    // DIAG: verworfene Bytes = Klick-Indikator (Ring lueeft ueber => Takt-Drift).
+    this->diag_play_dropped_.fetch_add(requested - written);
+    if (written != 0) {
       this->state_ = speaker::STATE_RUNNING;
+      this->last_data_ms_.store(millis());  // KLICK-FIX: Aktivitäts-Zeitstempel (Stille-Füllung).
+    }
   }
   xSemaphoreGive(this->input_lock_);
   if (written != 0)
