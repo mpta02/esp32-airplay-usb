@@ -616,3 +616,67 @@ Stream-Verbindungen"):**
 `stream_active:0`. Während einer 5-s-`/stream.wav`-Verbindung: `stream_active:1`,
 `clients_active:2`. Danach: `stream_active:0` (Zähler sauber zurück, Total bleibt
 kumulativ). Build+Flash OK, Boot sauber.
+
+## 18 Nachtrag 13: Integration des Fremd-Commits 594f48f (`usb_audio_auto`) — Build, Flash, Verifikation, Review (2026-12-28)
+
+**Ausgangslage:** Nutzer wies auf einen Commit `594f48f` („Negotiate USB audio
+playback formats on ESP32-S3") einer **fremden KI** im Repo hin. Alle 7 geänderten/
+neuen Dateien wurden byte-exakt per `gh_sync.py get` lokal geholt (SHA-verifiziert):
+neue lokale Component `components/usb_audio_auto/` (ersetzt das alte `usb_audio`-
+Plattform-Verzeichnis im YAML), neues `tests/usb_pcm_test.cpp`, aktualisierter
+`airplay-usb.yaml` (min_version 2026.12.2, neue sdkconfig-Optionen,
+`usb_host: enable_hubs: true`, `usb_status` in debug.json) und `README.md`.
+Die eigenen Nachtrag-12-Änderungen (stream_active/HTTP-Zähler) sind im Remote-YAML
+erhalten — die fremde KI baute auf dem damaligen Stand auf.
+
+**Build:** ESPHome 2026.12.2 exakt wie vom Commit verlangt (kein Upgrade nötig).
+`esphome compile` erfolgreich in 125 s; neue IDF-Components `espressif/usb_host_uac
+1.5.1` + `averyy/usb_host_uac2 0.2.0` aufgelöst. Flash 51,2 %, RAM 33,9 %,
+keine Fehler (nur eine harmlose `%lu`-Formatwarnung in einer Log-Zeile).
+
+**Unit-Test `tests/usb_pcm_test.cpp`: ÜBERSPRUNGEN — kein Host-Compiler vorhanden.**
+Systematisch gesucht: kein g++/cl/clang++ im PATH, kein MinGW, kein LLVM im IDF-Cache
+(nur xtensa-esp-elf-15.2.0 = falsches Target, und idf_clang_tidy.exe = reiner
+Lint-Wrapper). Der Test ist damit **nicht ausgeführt**, sondern nur quelltextgeprüft
+(die asserted Funktionen fits/rank/supports_rate/pack_pcm in usb_pcm.h manuell
+nachvollzogen: assertions konsistent zur Header-Logik). **Hinweis für künftige
+Modelle:** Sobald ein Host-Compiler (z. B. mingw-w64 g++ oder MSVC cl) verfügbar
+ist, diesen Test bauen und ausführen:
+`g++ -std=c++17 -I components/usb_audio_auto/speaker tests/usb_pcm_test.cpp -o
+tmp/usb_pcm_test.exe && tmp/usb_pcm_test.exe`.
+
+**Flash + Verifikation (eigenständig):** Upload nach COM4, Hash verifiziert,
+Board startet. Boot-Log (COM4-Mitschnitt via `tmp/serial_boot.py`): **`USB audio
+playback host: UAC1=ESP_OK UAC2=ESP_OK`** — beide Host-Stacks initialisiert, keine
+Panics/Aborts; WLAN verbunden (.120, RSSI -48), AirPlay-Empfänger lauscht auf 5000,
+HTTP-Stream lauscht auf 8080, Fan-Out mit 2 Ausgängen aktiv. `debug.json` liefert
+jetzt das neue Feld `usb_status` (aktuell `"waiting"` — korrekt, solange keine
+USB-Soundkarte am OTG-Port steckt); `stats.json` behält alle Nachtrag-12-Zähler.
+Ablehnung eines Fehlalarms: Ein API-Log-Eintrag nannte 192.168.222.186 — das ist
+ein fremdes Gerät im LAN (ARP-MAC-Abgleich: Board = 14-c1-9f-cd-9b-e8 = .120).
+
+**Review als „unbeteiligter Dritter" über `usb_audio_auto.cpp` (460 Zeilen) — Befunde:**
+1. *Format-Gating in `play()`: nur 16 Bit/2 Kan./44,1 kHz, sonst return 0 — unkritisch.*
+   `set_stream_limits` erzwingt genau dieses Eingabeformat frameworkweit; Geräte mit
+   anderer Rate (z. B. 48-kHz-Mischpult) werden per `esp_audio_libs::resampler`
+   (SINC) auf die Geräterate konvertiert. Fan-out nutzt `accepted_max`, kein
+   Datenverlust durch das stille Zurückgeben.
+2. *Format-Negotiation:* UAC1-Deskriptoren werden über `add_candidate`/`add_range`
+   dedupliziert und nach `format_rank` sortiert (44,1 kHz Stereo zuerst); UAC2 nutzt
+   die aktive Stream-Info statt der Sollwerte — sauber, bevorzugt natives 44,1 kHz.
+3. *Hot-Plug:* DISCONNECTED/STREAM_ERROR → `signal_lost_()` → Worker schließt und
+   reopennt beim nächsten Attach; `rejected_address_` blockiert inkompable Geräte,
+   bis sie vom Bus verschwinden. Entspricht den Anforderungen (Hot-Plug/Unplug).
+4. *Nachtrag-11-Invariante gewahrt:* `stop()`→`clear_input_()` setzt `state_` auf
+   STATE_STOPPED; `loop()` geht auf IDLE, wenn nichts Unaufgeführtes mehr da ist —
+   die Fan-out-Drain-Gates funktionieren unverändert weiter.
+5. *Minderbefund (bewusst NICHT geändert, um Fremd-Code ohne Not nicht zu churnen):
+   tote Zeile* in `connect_()`: `if (this->lost_) this->available_ = false;` steht
+   in einem `!this->lost_`-gesicherten Zweig und kann nie ausführen (harmlos).
+   `negotiating_`/`available_` sind plain `bool` über Task-Grenzen (formaler Daten-
+   race, auf esp32s3 word-granular praktisch harmlos, betrifft nur die Statusanzeige).
+6. *YAML-Vereinfachung* `airplay_active->state;` (ohne Null-Check) — unkritisch,
+   `airplay_active` ist per `generate_id` zur Build-Zeit garantiert non-null.
+
+**Noch offen — physische Tests (erfragen statt synthetisch erzeugen, Nutzer-Regel):**
+44,1-kHz-Dongle, 48-kHz-Gerät (Mischpult), Hot-Plug während laufendem Stream.
