@@ -8,6 +8,10 @@ namespace esphome::usb_audio_auto {
 inline constexpr uint32_t SOURCE_RATE = 44100;
 inline constexpr size_t SOURCE_FRAME_BYTES = 2 * sizeof(int16_t);
 inline constexpr uint16_t MAX_PACKET_BYTES = 600;
+// Diagnose/Filter fuer die vom GERAET gemeldete Endpunkt-Maxpacketgroesse.
+// Full-Speed erlaubt bis 1024 Bytes; der alte harte Wert 600 koennte
+// komplette Playback-Interfaces aussortieren (verdacht bei Mischpult).
+inline constexpr uint16_t DEVICE_EP_MAX_PACKET_BYTES = 1024;
 inline constexpr uint32_t PREFERRED_RATES[] = {SOURCE_RATE, 48000, 32000, 96000, 88200, 24000,
                                                22050, 16000, 11025, 8000, 192000, 176400};
 
