@@ -23,3 +23,6 @@ tmp/
 
 # Build-Log
 build.log
+
+# Weitere Log-Artefakte (upload.log, build-gateway.log)
+*.log
