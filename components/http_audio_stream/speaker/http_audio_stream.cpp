@@ -404,7 +404,7 @@ const cv=document.getElementById('meter'),cx=cv.getContext('2d');
 let ac=null,sp=null,analyser=null,running=false,authHeader=null,bufQ=[];
 function setStat(s){st.textContent=s}
 async function loadStats(){try{const r=await fetch('/stats.json');if(!r.ok)return;const j=await r.json();
-statsEl.textContent='Clients aktiv: '+j.clients_active+' | gesamt: '+j.clients_total+' | langsam getrennt: '+j.clients_slow+' | gesendet: '+(j.bytes_sent/1048576).toFixed(1)+' MiB | verworfen: '+(j.bytes_discarded/1048576).toFixed(1)+' MiB';}catch(e){}}
+statsEl.textContent='Stream-Zuschauer: '+j.stream_active+' aktiv / '+j.stream_total+' gesamt | HTTP-Verbindungen: '+(j.clients_active-j.stream_active)+' aktiv / '+j.clients_total+' gesamt | langsam getrennt: '+j.clients_slow+' | gesendet: '+(j.bytes_sent/1048576).toFixed(1)+' MiB | verworfen: '+(j.bytes_discarded/1048576).toFixed(1)+' MiB';}catch(e){}}
 setInterval(loadStats,2000);loadStats();
 function draw(){requestAnimationFrame(draw);cx.fillStyle='#000';cx.fillRect(0,0,cv.width,cv.height);
 if(!analyser||!running)return;const d=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(d);
@@ -594,17 +594,19 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
     return;
   }
   if (path == "/stats.json") {
-    char json[320];
+    char json[384];
     const int jn = snprintf(
         json, sizeof(json),
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: application/json\r\n"
         "Cache-Control: no-cache\r\n"
         "Connection: close\r\n\r\n"
-        "{\"clients_active\":%u,\"clients_total\":%" PRIu64 ",\"clients_slow\":%" PRIu64
+        "{\"clients_active\":%u,\"clients_total\":%" PRIu64 ",\"stream_active\":%u,\"stream_total\":%" PRIu64
+        ",\"clients_slow\":%" PRIu64
         ",\"bytes_sent\":%" PRIu64 ",\"bytes_discarded\":%" PRIu64 "}",
-        (unsigned)this->clients_active_.load(), this->clients_total_.load(), this->clients_slow_.load(),
-        this->bytes_sent_.load(), this->bytes_discarded_.load());
+        (unsigned)this->clients_active_.load(), this->clients_total_.load(),
+        (unsigned)this->stream_active_.load(), this->stream_total_.load(),
+        this->clients_slow_.load(), this->bytes_sent_.load(), this->bytes_discarded_.load());
     send_all(fd, json, (size_t)jn);
     client_done();
     return;
@@ -762,6 +764,14 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
 
   // 4) Streaming-Schleife
   auto client_state = this->register_client_();
+  // Echte Audio-Zuschauer-Verbindung (Mount-Pfad) — getrennt von reinen
+  // HTTP-Verbindungen (Status-Polls, Seiten) zaehlen. 1:1 zum finalen
+  // unregister_client_()/stream_active_-- am Ende dieser Funktion: alle
+  // frühen Abbruchpfade liegen VOR diesem Punkt.
+  this->stream_active_.fetch_add(1);
+  this->stream_total_.fetch_add(1);
+  ESP_LOGI(TAG, "Stream-Zuschauer verbunden (aktiv: %u, gesamt: %llu)",
+           (unsigned)this->stream_active_.load(), (unsigned long long)this->stream_total_.load());
   bool stream_ok = true;
   std::vector<uint8_t> chunk;
   chunk.reserve(CHUNK_BYTES + 64);
@@ -827,6 +837,8 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
   }
 
   this->unregister_client_(client_state);
+  this->stream_active_.fetch_sub(1);
+  ESP_LOGI(TAG, "Stream-Zuschauer getrennt (aktiv: %u)", (unsigned)this->stream_active_.load());
   client_done();
 }
 
