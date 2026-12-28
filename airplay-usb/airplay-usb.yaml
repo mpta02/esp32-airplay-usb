@@ -80,7 +80,8 @@ speaker:
     num_channels: 2
     port: 8080
     mount: /stream.wav
-    max_clients: 4
+    max_clients: 6             # 4→6: Browser-Bursts (Preconnect/Tabs) haben Puffer;
+                               # Leck-Fix (FIN-Probe + Keepalive) gibt Slots zurück
     buffer_size: 65536           # ~360 ms Puffer; wird auf Zweierpotenz gerundet
     # stream_password: !secret stream_password   # optional: Basic-Auth
     # Status-/Debug-Unterseite: /debug rendert dieses JSON live (Auto-Refresh 2 s).
