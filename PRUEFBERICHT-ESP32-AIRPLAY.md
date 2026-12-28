@@ -580,3 +580,39 @@ mit STOPPED korrekt.
 - Diagnose-Rezept für „nichts mehr Ton, aber Zähler laufen": Stats-Zähler gegen
   Serial-DIAG-Kette spiegeln; fehlt `play_uri OK` nach einer Generation-Steigerung,
   ist es der Orchestrator-Queue-Gate, nicht das Audio-Backend.
+
+
+## 17 Nachtrag 12: „Zuschauer zeigt immer sofort 1" — Selbst-Zählung der Status-Polls; jetzt zwei Zaehler-Ebenen (2026-12-28)
+
+**Beobachtung Nutzer:** Der Zuschauer-Zähler zeigt dauerhaft sofort 1 — ohne dass
+irgendwo Stream läuft. Frage: Darstellungsfehler, fremder Listener, oder das eigene
+Browserfenster?
+
+**Klärun (kein Leck, kein fremder Listener):** Die Player-Seite pollt `/stats.json`
+alle 2 s (`setInterval(loadStats,2000)`; die /debug-Seite pollt beide Endpunkte).
+Die Accept-Schleife erhöht `clients_active_` bei JEDER TCP-Verbindung, BEVOR die
+Antwort erzeugt wird — jeder Status-Poll zählt damit **seine eigene Verbindung**.
+„1" ist also die eigene Seiten-Abfrage, die sich selbst mitzählt; `clients_total`
+steigt pro Poll (live beobachtet: 60→62 in Sekunden). Belegt durch: keine eigenen
+Prozesse des Agenten (tasklist), Poll-Rhythmus exakt 2 s, Counter stabil bei 1.
+
+**Änderung (Semantik, Nutzer-Wunsch: „man soll beides erkennen — HTTP- und
+Stream-Verbindungen"):**
+- Neu in `HttpAudioStreamSpeaker`: `stream_active_`/`stream_total_` — zählen nur
+  ECHTE Audio-Verbindungen am Mount-Pfad, 1:1 zu `register_client_()`/
+  `unregister_client_()` in `client_task_body_` (alle frühen Abbruchpfade liegen
+  vor dem Increment; kein Leak-Pfad).
+- `clients_active_`/`clients_total_` bleiben „alle akzeptierten TCP-Verbindungen".
+  „HTTP allein" = `clients_active - stream_active`.
+- `/stats.json`: neue Felder `stream_active`, `stream_total`.
+- Player-Seite (INDEX_HTML): zeigt jetzt „Stream-Zuschauer: X aktiv / Y gesamt |
+  HTTP-Verbindungen: ... aktiv / ... gesamt | ...".
+- `debug.json` (status_provider in airplay-usb.yaml): `web_stream_zuschauer`/
+  `web_stream_gesamt` meinen jetzt ECHTE Stream-Verbindungen (vorher: alle TCP —
+  daher die verwirrende „immer 1"); neu `http_verbindungen_aktiv`/`_gesamt`.
+  Buffer 640→768 B. README aktualisiert.
+
+**Verifikation (eigenständig per curl, ohne synthetischen Sender):** Idle:
+`stream_active:0`. Während einer 5-s-`/stream.wav`-Verbindung: `stream_active:1`,
+`clients_active:2`. Danach: `stream_active:0` (Zähler sauber zurück, Total bleibt
+kumulativ). Build+Flash OK, Boot sauber.
