@@ -1,12 +1,17 @@
-# ESP32-S3 = AirPlay-Empfänger — zwei Ausgabe-Varianten
+# ESP32-S3 = AirPlay-Empfänger — zwei Ausgabe-Varianten, eine davon DUAL
 
 AirPlay kommt per WLAN rein und wird entschlüsselt/decodiert (ALAC, 44.1 kHz).
 Es gibt **zwei koexistierende Ausgabe-Varianten** (eigene YAML je Variante):
 
 | Variante | YAML | Ausgabe |
 |---|---|---|
-| **USB** | `airplay-usb.yaml` | externer USB-Soundkarte (UAC 1.0, z. B. CM108-Dongle) an OTG-Port |
-| **Gateway** | `airplay-gateway.yaml` | HTTP-Audio-Stream im LAN (Icecast/Internetradio-artig) |
+| **USB (Dual)** | `airplay-usb.yaml` | **beides gleichzeitig:** externe USB-Soundkarte (UAC 1.0, z. B. CM108-Dongle) an OTG-Port **und** HTTP-Stream-Gateway im LAN (Fan-out, siehe unten) |
+| **Gateway** | `airplay-gateway.yaml` | nur HTTP-Audio-Stream im LAN (Icecast/Internetradio-artig) |
+
+➜ **Dual-Ausgabe in einer Firmware:** Die USB-Variante hat einen eigenen
+Fan-out-Speaker (`components/fan_out`), der jeden Chunk **gleichzeitig** an
+beide Ausgänge schreibt — USB-Soundkarte und Web-Stream-Hörer bekommen dieselben
+Bytes (bit-exakt, kein Resampling).
 
 ➜ **Jedes Gerät mit 2-Kanal-Ausgang kann Endpunkt sein** — inkl. USB-Docks/Hubs:
 siehe Abschnitt „Universelle Endpunkte“ unten.
@@ -57,7 +62,7 @@ Konfiguration (in `airplay-gateway.yaml`):
 | `num_channels` | 2 | Stereo |
 | `port` | 8080 | HTTP-Port |
 | `mount` | /stream.wav | Stream-Pfad; `/` und `/stats.json` sind Fest-entrypoints, alles andere → 404 |
-| `max_clients` | 4 | gleichzeitige Lausche |
+| `max_clients` | 6 | gleichzeitige Lausche (Browser-Bursts haben Puffer; siehe Leck-Fix) |
 | `buffer_size` | 65536 | Ringpuffer (wird auf Zweierpotenz, min. 64 KiB, aufgerundet) |
 | `stream_password` | — | optional Basic-Auth (Username egal) |
 
@@ -67,6 +72,86 @@ statt die AirPlay-Pipeline zu blockieren. Ohne aktive Clients wird verworfen
 (discard), damit der AirPlay-Empfang nie steht. Algorithmus wurde per
 Einzelfaden-Simulation verifiziert (T1–T4: discard, bit-exakter Fan-out,
 Trennung langsamer Clients, Multi-Client-Konsistenz).
+
+**Client-Slot-Leck (behoben 2026-12-28):** Ein Stream-Client-Task, dessen
+Peer stumm verschwindet (Tab geschlossen, Sleep, WLAN weg) und zu dem gerade
+keine Audio läuft, hing bisher ewig in seiner `vTaskDelay`-Warteschleife —
+er las den Socket nie und merkte nicht, dass der Peer fort ist. Jeder
+derartige Zombie belegte dauerhaft einen von `max_clients` Slots; nach
+`max_clients` Reloads wies der Server alles ab („nichts mehr erreichbar"),
+während der AirPlay-Empfang lief. Fix (drei Bausteine):
+1. **FIN/RST-Probe:** Im Idle-Zweig der Streaming-Schleife alle 2 ms ein
+   `recv(MSG_DONTWAIT)` — FIN (0) bzw. RST (-1) gibt den Slot sofort frei.
+2. **TCP-Keepalive** (idle 10 s, intvl 5 s, cnt 3) für stumme Peers.
+3. **Robuster accept-Loop:** Fehler (z.B. EMFILE) beenden den Server nicht
+   mehr dauerhaft, sondern 1-s-Backoff + Weiterversuch.
+Verifiziert durch controlled Experiments: Reload-Serien, Idle-Verbindungen
+und hart geschlossene Stream-Verbindungen geben ihre Slots wieder frei.
+
+### Status-/Debug-Unterseite `/debug` (Web-UI)
+
+Die Player-Seite hat einen Link „Status & Debug →" zu `http://airplay-usb.local:8080/debug`:
+eine dunkle Statusseite mit Auto-Refresh (2 s, abschaltbar), die zwei Endpunkte
+auswertet und alles als Tabellen rendert:
+
+| Pfad | Inhalt |
+|---|---|
+| `/debug` | HTML-Statusseite (holt `/debug.json` + `/stats.json`, rendert verschachtelte JSON-Objekte als Tabellen) |
+| `/debug.json` | Roh-JSON des konfigurierten `status_provider` (ohne Provider: 501) |
+
+Der Inhalt kommt aus dem optionalen YAML-Key `status_provider: !lambda` am
+`http_audio_stream`-Speaker. Das Lambda liefert ein JSON-Fragment; die Seite
+rendert beliebige Verschachtelung automatisch. Die Dual-Variante meldet:
+
+- `system`: uptime_s, heap_free, heap_min_free, wifi_verbunden, wifi_rssi
+- `ausgaenge`: usb_karte, usb_laufen, usb_geplayed_out, web_stream_zuschauer, web_stream_gesamt
+- `quelle`: airplay_aktiv
+
+**Wichtige Constraint:** Das Provider-Lambda läuft auf dem HTTP-Client-Task →
+nur threadsichere Accessor (Atomics, ESP-IDF-C-APIs), keine Entity-State-Stringe.
+ESP-IDF wird mit `-fno-exceptions` gebaut: das Lambda darf nie werfen.
+
+**Compile-Fallen (aus Prob und Blut gelernt):** ESP-IDF-Header (`esp_system.h`,
+`esp_wifi.h`) müssen über den Komponenten-C++-Header (`speaker/
+http_audio_stream.h`) eingebunden werden — das generierte `esphome.h` bindet
+den Header ein, `main.cpp` bindet `esphome.h` ein, damit stehen die Header
+auch den YAML-Lambdas zur Verfügung. Ein `#include` direkt in einer YAML-Lambda
+bleibt im Funktionskörper und ist dort für `extern "C"`-Header illegal; ein
+Modul-Attribut `includes` in der Component-Python-Datei wird von ESPHome
+nicht automatisch eingesammelt. Außerdem: Ab ESP-IDF 6 heißt der AP-Info-Typ
+`wifi_ap_record_t` (nicht mehr `esp_wifi_ap_info_t`).
+
+### Dual-Ausgabe: die Fan-out-Component (`components/fan_out`)
+
+Die USB-Variante spielt den Stream **gleichzeitig an beide Ausgänge**. Dahinter
+steht eine eigene, lokale Speaker-Component, weil ESPHome von Haus aus keinen
+Multi-Output-Speaker mitbringt:
+
+- **Warum nicht zwei `media_player`?** `media_source::MediaSource` (die
+  AirPlay-Quelle) hat genau **einen** `listener_`. Zwei `speaker_source`-
+  media_player, die sich dieselbe Quelle teilen, überschreiben sich
+  gegenseitig (`set_listener` ist ein Einzel-Pointer). Deshalb: **ein**
+  media_player auf den Fan-out; der Fan-out ist selbst ein `speaker::Speaker`
+  und verteilt an die Kinder.
+- **Was der Fan-out durchreicht:** `play()` (Rückgabe = **Maximum** dessen, was
+  die Kinder angenommen haben — FIX 2026-12-28: war anfänglich Minimum; dann genügt
+  EIN totes Kind (z. B. fehlende USB-Karte) und die ganze Quelle stockt auf „Stille",
+  obwohl der andere Ausgang lief. Mit Maximum zählt `consumed` exakt mit der
+  Realtime-Rate, solange IRGENDEIN Kind annimmt),
+  `start/stop/finish/drain`, `set_pause_state`, Volume/Mute, `has_buffered_data()`
+  (any) — und das **Stream-Format lazy in `play()`** (die Basis-Setter
+  `set_audio_stream_info` ist non-virtuell; der media_player setzt das Format
+  nur auf den Fan-out, der es dann an die Kinder weiterreicht).
+- **Frames/Counter:** Jedes Kind meldet verbrauchte Frames über seinen
+  Output-Callback; der Fan-out leitet alles weiter. Der media_player zählt
+  `pending_frames` CAS-gesichert (Underflow-clamp) — doppelte Frames durch
+  zwei Kinder sind daher harmlos (höchstens etwas zu früh gemeldter Fortschritt).
+- **YAML-Reihenfolge ist verbindlich:** Kinder (`usb_spk`, `http_spk`) **vor**
+  dem `fan_out`-Eintrag in der `speaker:`-Liste (Codegen löst Referenzen per
+  `cg.get_variable` in Listenreihenfolge auf).
+- **Verhalten ohne USB-Karte:** Das USB-Kind blockiert in `play()` höchstens
+  sein Timeout-Budget pro Chunk; mit der Maximum-Semantik läuft die HTTP-Ausgabe
+  unbeeinflusst weiter (die Quelle sieht die Bytes des lebenden Kindes).
 
 **Warum kein Bluetooth/A2DP?** Der ESP32-S3 hat **kein Bluetooth Classic** —
 A2DP als *Source* ist auf diesem Chip prinzipbedingt unmöglich. HTTP-Stream ist
@@ -157,13 +242,14 @@ die Skripte unten):
 Senders), `AirPlay Title/Artist/Album` (MetaDATA) sowie die Diagnose-Zähler
 `Decode Errors`, `Output Drops`, `Concealed Packets`, `Late Frames`.
 
-**Senke (Ausgang, nur USB-Variante):** Zwei Template-Sensoren lesen direkt
-die öffentlichen State-Accessor der USB-Audio-Komponente:
+**Senke (Ausgang, USB-Variante):** Template-Sensoren lesen direkt
+die öffentlichen State-Accessor der Komponenten:
 
 | Entity | Quelle im Code | Bedeutung |
 |---|---|---|
 | `USB-Soundkarte verbunden` (binär) | `USBAudio::is_speaker_available()` | true, sobald ein UAC-Gerät eingesteckt und geöffnet ist — **auch im Idle**; false bei Hot-Unplug oder abgelehntem Format |
 | `USB-Soundkarte Zustand` (Text) | Kombination beider Ebenen | `getrennt/abgelehnt` → `verbunden — idle (warte auf Quelle)` → `verbunden — läuft` |
+| `Web-Stream Zuschauer` (Text, nur Dual) | `HttpAudioStreamSpeaker::get_active_clients()/get_total_clients()` | `N aktiv / M gesamt` — wer horcht gerade |
 
 Damit ist **Hot-Plug/Hot-Unplug ohne Reflash sichtbar**: Karte rein →
 `verbunden — idle`; AirPlay startet → `verbunden — läuft`; Karte raus →
@@ -176,7 +262,10 @@ Erstecken einer *anderen* Karte funktioniert analog).
 | Skript | Zweck |
 |---|---|
 | `api_monitor.py [host] [--seconds N]` | listet alle Entitäten + zeigt Zustandsänderungen live (Hot-Plug-Test: Karte stecken/ziehen) |
+| `api_list_entities.py [host]` | einmaliger Entitäten-Dump (Schnellcheck nach Flash) |
 | `api_logs.py [host] [--seconds N]` | Log-Mitschnitt **über das Netzwerk** — umgeht ein stilles COM4 komplett |
+| `api_bootlog.py [host] [comport]` | löst per DTR/RTS-Hardtreset (CH343) einen Neustart aus und schreibt das Boot-Log |
+| `smoke_test.py [host]` | Smoke-Test der Fan-out-Weitergabe: Volume/Mute/Play/Pause/Stop über die API |
 | `check_usb.ps1` / `check_gateway.ps1` | mDNS-/Ping-/Endpoint-Livecheck je Variante |
 
 **Merkwürdigkeit „COM4 still“ (gelöst für die Praxis):** Flashen über COM4
