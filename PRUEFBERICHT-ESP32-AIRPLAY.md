@@ -680,3 +680,59 @@ ein fremdes Gerät im LAN (ARP-MAC-Abgleich: Board = 14-c1-9f-cd-9b-e8 = .120).
 
 **Noch offen — physische Tests (erfragen statt synthetisch erzeugen, Nutzer-Regel):**
 44,1-kHz-Dongle, 48-kHz-Gerät (Mischpult), Hot-Plug während laufendem Stream.
+
+---
+
+## Nachtrag 12 (28.12.2026): Mischpult als USB-Ziel auf ESP32-S3 — HARWARE-SPERRE, final verifiziert
+
+**Anlass:** Nutzer hat die VBUS-Brücke eingelötet → Enumeration funktioniert jetzt stabil
+(DIAG: `1 Gerät(e): 1`, addr=1). Damit war die Diagnosekette abschließbar.
+
+### Diagnose-Kette (mehrstufig verifiziert)
+1. **Enumeration OK.** Nach Brücke enumeriert der S3-Host das Mischpult zuverlässig.
+   Vorher (VBUS tot) erst recht nicht — auch nicht bei self-powered Gerät: der
+   ESP-Host erwartet gültigen VBUS-Status am ID-Port.
+2. **espressif-UAC1-Treiber verweigert korrekt:** `ESP_ERR_NOT_SUPPORTED` in
+   `_uac_host_device_add` (uac_host.c:2223), weil `bcdADC != 0x0100` — das
+   Mischpult ist UAC 2.0. Harmloser Sackgassen-Pfad, das Gerät wird trotzdem enumeriert.
+3. **Interface-Klassifikation ist korrekt** (beide Treiber stimme überein):
+   UAC1: iface1=TX(event1), iface2=RX(event0); UAC2: iface1=TX(event0), iface2=RX(event1).
+   Interface 1 (ep_addr 0x01, OUT) = Playback. Deskriptor-Dump bestätigt:
+   `as_iface[0]: iface_num=1 ep_addr=0x01 max_pkt=1024` — genau ein Streaming-Alt
+   pro Richtung, **kein kleineres MPS vorhanden**.
+4. **Die eigentliche Wall:** `HCD DWC: EP MPS (1024) exceeds supported limit (596)`
+   → `Claiming interface error: ESP_ERR_NOT_SUPPORTED` → `no usable PCM playback mode`.
+
+### Root Cause: ESP32-S3 USB-FIFO ist zu klein für MPS 1024
+- Der S3 hat **insgesamt 256 Lines (1024 Byte) USB-FIFO-RAM für alle Endpunkte**;
+  nach Controller-Overhead sind ~200 Lines (800 Byte) nutzbar.
+- Der DWC-Host lässt nur ISO-EP-MPS ≤ PTX-FIFO-Größe zu. Maximal einstellbar:
+  `BIAS_PERIODIC_OUT` → PTX = 149–150 Lines = **596–600 Byte**.
+  (Das alteLimit 600 kam daher, dass unsere eigene Komponente
+  `components/usb_audio_auto/speaker/__init__.py:24` `request_periodic_fifo(out_bytes=600)`
+  aufruft; mit BIAS_PERIODIC_OUT deckt der C-Pfad 596 ab, Python-Anfrage wird als
+  „passt schon" akzeptiert.)
+- Ein volles FS-ISO-Paket hat bis zu 1023/1024 Byte — **passt physikalisch nicht**
+  in das PTX-FIFO. Espressif bestätigt das offiziell (esp-idf Issue #17707, 10/2025):
+  *"on the S3, you cannot fit a full Isochronous Full-Speed packet (which can be up to
+  1023 bytes). You must always select an alternate interface whose endpoint MPS fits
+  within the buffer size."* — Das Mischpult bietet aber nur EIN Streaming-Alt
+  (MPS 1024), es gibt keine Auswahl.
+- Zwei unabhängige Leser bestätigen MPS=1024: unser Parser (averyy uac2_desc.c) und
+  der ESP-IDF-HCD-Check.
+
+### Durchgeführte Änderungen (alle nötig, um bis zur Hardware-Wall zu kommen)
+| Datei | Änderung |
+|---|---|
+| `speaker/usb_pcm.h` | NEU: `DEVICE_EP_MAX_PACKET_BYTES = 1024` (Filter für gemeldete MPS gelockert) |
+| `speaker/usb_audio_auto.cpp` | DIAG-Dumps: as_iface-Tabelle, „verworfen"-Log, Kandidaten-Log, fits()=false-Log |
+| `airplay-usb.yaml` | `CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT: "y"` → PTX-Max 596–600 B + Hardware-Grenz-Kommentar |
+
+### Konsequenzen / Optionen
+1. **Alte USB-Soundkarte (Originalkonzept):** typische USB-Audio-1.0-FS-Karten haben
+   MPS ≤ 596 (meist 192–256) → wird enumerieren und Tonausgabe funktionieren.
+   **Steht aus** (physischer Test angefordert).
+2. **ESP32-P4** (4 KB USB-FIFO): MPS 1024 würde dort passen — andere Hardware.
+3. **HTTP-Stream (Browser-Player)** funktioniert unabhängig davon bereits.
+4. Kein Software-Fix möglich: Die FIFO-Größe ist chipfest; eine Umgehung des HCD-Checks
+   würde nur unvorhersehbare Datenkorruption erzeugen (Espressif-Doku).
