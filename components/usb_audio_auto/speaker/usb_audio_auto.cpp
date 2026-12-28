@@ -383,13 +383,14 @@ bool AutoUSBSpeaker::select_uac2_format_(uint8_t interface) {
 bool AutoUSBSpeaker::configure_resampler_() {
   this->resampler_.reset();
   this->resampler_generation_ = this->generation_;
-  // KLICK-FIX: Takt-Regelung bei jedem Format-/Gerächsel neu lernen.
+  // USER-VORGABE: FIXE Rate — Messfenster nur noch Diagnostik, kein Nachregeln.
   this->rate_window_start_ms_ = 0;
   this->rate_window_play_bytes_ = 0;
   this->source_rate_ewma_.store(0.0f);
-  this->applied_ratio_.store(0.0f);
-  if (this->format_.rate == SOURCE_RATE)
+  if (this->format_.rate == SOURCE_RATE) {
+    this->applied_ratio_.store(1.0f);  // Diagnostik: 1:1, kein Resampling nötig
     return true;
+  }
 
   namespace sinc = esp_audio_libs::resampler;
   this->resampler_ = std::make_unique<AdaptiveResampler>(INPUT_FRAMES * 2, RESAMPLED_FRAMES * 2);
@@ -404,9 +405,15 @@ bool AutoUSBSpeaker::configure_resampler_() {
       .number_of_taps = 16,
       .number_of_filters = 32,
   };
-  if (this->resampler_->initialize(config))
+  if (this->resampler_->initialize(config)) {
+    // FIXES Sollverhältnis (Kartenrate/SOURCE_RATE), wird nie wieder changed.
+    this->applied_ratio_.store((float)this->format_.rate / (float)SOURCE_RATE);
+    ESP_LOGI(TAG, "Resampler fix konfiguriert: %lu Hz -> %lu Hz (ratio=%.6f)",
+             (unsigned long)SOURCE_RATE, (unsigned long)this->format_.rate, this->applied_ratio_.load());
     return true;
+  }
   this->resampler_.reset();
+  this->applied_ratio_.store(0.0f);
   ESP_LOGE(TAG, "Cannot initialize USB audio resampler");
   return false;
 }
@@ -453,14 +460,13 @@ void AutoUSBSpeaker::stream_() {
     return;
   }
 
-  // KLICK-FIX Takt-Regelung: misst die ECHTE Eingangsrate S der Quelle (2-s-Fenster,
-  // EWMA) und stellt das Resample-Verhältnis auf Kartenrate/S um. Damit läuft der
-  // Ausgang exakt mit der Kartenrate => Treiber-Buffer leert sich nie => keine
-  // Underrun-Klicks. Wirkt gegen jede_QUelle (iPad-Clock, RTP-Verlust, egal).
-  // KRITISCH: Gemessen wird die exogene Quellenrate (play_requested-Delta), NICHT
-  // der Resampler-Verbrauch (in_frames)! Letzterer ist per Write-Pacing = 48000/ratio
-  // erzwungen => ratio = 48000/Verbrauch wäre eine TAUTOLOGIE (jeder Wert fester
-  // Punkt, kein Rückstelltrieb => rastet nach Stop/Pause auf beliebig falsch ein).
+  // USER-VORGABE (2026-12-28/29): FIXE Sample Rate Conversion nach Sollvorgabe —
+  // KEINE variable Abspielrate! Das Resample-Verhältnis steht einmalig fix in
+  // configure_resampler_() (Kartenrate/SOURCE_RATE) und wird hier nicht mehr
+  // nachgeregelt. Die alte adaptive Takt-Regelung (set_ratio alle 2 s) war eine
+  // versteckte variable Abspielrate und die Ursache der vom Nutzer gehörteten
+  // Tonhöhen-Wackel (Ratio pendelte 1,0884..1,1020 ≈ ±0,6 %). Entfernt.
+  // Die Quellenraten-Messung bleibt als REINE DIAGNOSTIK (debug.json source_rate).
   if (this->resampler_ != nullptr) {
     const uint32_t now = millis();
     if (this->rate_window_start_ms_ == 0) {
@@ -475,15 +481,8 @@ void AutoUSBSpeaker::stream_() {
       this->source_rate_ewma_.store(s_ewma);
       this->rate_window_start_ms_ = now;
       this->rate_window_play_bytes_ = req_total;
-      if (s_ewma > 30000.0f && s_ewma < 60000.0f) {
-        const float target = (float)this->format_.rate / s_ewma;  // Kartenrate / Eingangsrate
-        const float clamped = target < 0.5f ? 0.5f : (target > 2.0f ? 2.0f : target);
-        const float previous = this->applied_ratio_.load();
-        this->resampler_->set_ratio(clamped);
-        this->applied_ratio_.store(clamped);
-        if (previous == 0.0f || fabsf(clamped - previous) > 0.00002f)
-          ESP_LOGI(TAG, "RATE-CTRL: quelle=%.1f Hz verhaeltnis=%.6f (vorher %.6f)", s_ewma, clamped, previous);
-      }
+      // DIAGNOSTIK ONLY — bewusst KEIN set_ratio() mehr (User-Vorgabe: fixe Rate).
+      (void)s_ewma;
     }
   }
 
