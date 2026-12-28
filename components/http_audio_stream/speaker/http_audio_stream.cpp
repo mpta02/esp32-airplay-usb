@@ -334,9 +334,14 @@ void HttpAudioStreamSpeaker::server_task_() {
       const int fd = ::accept(listen_fd, (struct sockaddr *)&client, &len);
       if (fd < 0) {
         if (errno == EINTR) continue;
-        ESP_LOGW(TAG, "accept() fehlgeschlagen (errno %d)", errno);
-        accept_failed = true;
-        break;
+        // RESILIENZ: niemals den Server dauerhaft totstellen (z.B. EMFILE bei
+        // Socket-Knappheit): loggen, 1 s Backoff, weiterprobieren. Der Listen-
+        // Socket bleibt offen; sobald wieder fds frei sind, laeuft der
+        // Server weiter, statt bis zum Reboot tot zu sein.
+        ESP_LOGW(TAG, "accept() fehlgeschlagen (errno %d) — Retry in 1 s", errno);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+        // (Schleife bleibt offen: kein break, kein Task-Ende.)
       }
       if (this->clients_active_.load() >= this->max_clients_) {
         ESP_LOGW(TAG, "Max. Clients (%u) erreicht — Verbindung abgelehnt", this->max_clients_);
@@ -387,6 +392,7 @@ small{color:#999;text-align:center}
 a{color:#6cf}
 </style></head><body>
 <h1>&#128266; AirPlay Stream Gateway</h1>
+<p style="margin:.2rem 0 1rem"><a href="/debug" style="color:#7ad">Status &amp; Debug &rarr;</a></p>
 <small>ESP32-S3 &middot; 44.1 kHz &middot; PCM 16-bit &middot; Stereo &mdash; Rohstream: <a href="/stream.wav">/stream.wav</a></small>
 <button id="btn">&#9654; Play</button>
 <div id="status">bereit &mdash; am Board AirPlay-ton abspielen, dann Play druecken</div>
@@ -444,6 +450,70 @@ if(running){setStat('Stream beendet — reconnect in 2 s');setTimeout(()=>{if(ru
 btn.onclick=start;
 </script></body></html>)WEBUI";
 
+// Status-/Debug-Unterseite (/debug). Lädt /debug.json (vom status_provider
+// der YAML-Lambda geliefert, kann beliebiges JSON sein) und /stats.json und
+// rendert beides als verschachtelte Schlüssel-Wert-Tabellen. Auto-Refresh
+// alle 2 s, abschaltbar.
+static const char DEBUG_HTML[] = R"WEBUI(<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Status &amp; Debug — AirPlay Dual</title>
+<style>
+:root{color-scheme:dark}
+body{font:14px/1.5 system-ui,sans-serif;background:#111;color:#ddd;margin:0;padding:1rem}
+h1{font-size:1.2rem;margin:.2rem 0 .8rem}
+nav{display:flex;gap:1rem;align-items:center;margin-bottom:1rem;flex-wrap:wrap}
+a{color:#7ad}h2{font-size:1rem;color:#9cd;margin:1rem 0 .3rem}
+table{border-collapse:collapse;width:100%;max-width:720px}
+td{padding:.15rem .6rem .15rem 0;vertical-align:top}
+td:first-child{color:#8ab;white-space:nowrap}
+.err{color:#f88;white-space:pre-wrap}
+#ts{color:#777;font-size:.8rem}
+</style></head><body>
+<h1>Status &amp; Debug</h1>
+<nav>
+<a href="/">&larr; Player</a>
+<a href="/stats.json">stats.json</a>
+<label><input type="checkbox" id="auto" checked> Auto (2 s)</label>
+<button id="once">Jetzt aktualisieren</button>
+<span id="ts"></span>
+</nav>
+<div id="out" class="err">Lade …</div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function render(v){
+  if(v===null)return '<i>null</i>';
+  if(typeof v==='boolean')return v?'<b style="color:#8e8">wahr</b>':'<b style="color:#e88">falsch</b>';
+  if(typeof v==='number')return '<b>'+v+'</b>';
+  if(typeof v==='object'){
+    return '<table>'+Object.entries(v).map(([k,x])=>
+      '<tr><td>'+esc(k)+'</td><td>'+render(x)+'</td></tr>').join('')+'</table>';
+  }
+  return esc(v);
+}
+async function grab(url){
+  const r=await fetch(url,{cache:'no-store'});
+  const t=await r.text();
+  if(!r.ok)throw new Error(url+': HTTP '+r.status+' '+t.slice(0,120));
+  try{return JSON.parse(t)}catch(e){return {'(roher Text)':t}}
+}
+async function refresh(){
+  const parts=[];const errs=[];
+  const jobs=[['status_provider (\u00a7 debug.json)','/debug.json'],['http_audio_stream (stats.json)','/stats.json']];
+  for(const [name,url] of jobs){
+    try{parts.push('<h2>'+esc(name)+'</h2>'+render(await grab(url)));}catch(e){errs.push(e.message)}
+  }
+  if(errs.length)$('out').innerHTML='<p class="err">'+esc(errs.join('\n'))+'</p>'+parts.join('');
+  else $('out').innerHTML=parts.join('');
+  $('ts').textContent=new Date().toLocaleTimeString();
+}
+let timer=null;
+function setAuto(on){if(timer){clearInterval(timer);timer=null}if(on)timer=setInterval(refresh,2000)}
+$('auto').onchange=e=>setAuto(e.target.checked);
+$('once').onclick=refresh;
+setAuto(true);refresh();
+</script></body></html>)WEBUI";
+
 void HttpAudioStreamSpeaker::client_task_body_(int fd) {
   struct timeval rto{
       .tv_sec = (int)(HEADER_READ_TIMEOUT_MS / 1000),
@@ -455,6 +525,18 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
   };
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof(rto));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sto, sizeof(sto));
+
+  // TCP-Keepalive: erkennt stumm verstorbene Peers (WLAN weg, kein FIN),
+  // damit der Client-Slot spaetestens nach ~25 s zurueckgegeben wird.
+  // (FIN/RST faellt im Idle-Zweig ohnehin sofort auf — s.o.)
+  const int ka_on = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &ka_on, sizeof(ka_on));
+#ifdef TCP_KEEPIDLE
+  int ka_idle = 10, ka_intvl = 5, ka_cnt = 3;
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ka_idle, sizeof(ka_idle));
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ka_intvl, sizeof(ka_intvl));
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &ka_cnt, sizeof(ka_cnt));
+#endif
 
   auto client_done = [this, fd]() {
     this->clients_active_.fetch_sub(1);
@@ -524,6 +606,43 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
         (unsigned)this->clients_active_.load(), this->clients_total_.load(), this->clients_slow_.load(),
         this->bytes_sent_.load(), this->bytes_discarded_.load());
     send_all(fd, json, (size_t)jn);
+    client_done();
+    return;
+  }
+  // Status-/Debug-Unterseite: /debug = HTML mit Auto-Refresh; /debug.json =
+  // Rohoutput des status_provider_ (YAML-Lambda). Ohne Provider: 501.
+  if (path == "/debug") {
+    std::string page = "HTTP/1.1 200 OK\r\n"
+                       "Content-Type: text/html; charset=utf-8\r\n"
+                       "Cache-Control: no-cache\r\n"
+                       "Connection: close\r\n\r\n";
+    page.append(DEBUG_HTML);
+    send_all(fd, page.data(), page.size());
+    client_done();
+    return;
+  }
+  if (path == "/debug.json") {
+    std::string resp;
+    if (this->status_provider_) {
+      // HINWEIS: ESP-IDF wird mit -fno-exceptions gebaut -> kein try/catch
+      // möglich. Wirft das Provider-Lambda eine Ausnahme, endet die Task-
+      // schleife im Abbruch — das Lambda darf also nie werfen (nur
+      // threadsichere Accessor: Atomics, ESP-IDF-C-APIs).
+      std::string body = this->status_provider_();
+      if (body.empty()) body = "{}";
+      resp = "HTTP/1.1 200 OK\r\n"
+             "Content-Type: application/json\r\n"
+             "Cache-Control: no-cache\r\n"
+             "Connection: close\r\n\r\n";
+      resp += body;
+    } else {
+      resp = "HTTP/1.1 501 Not Implemented\r\n"
+             "Content-Type: application/json\r\n"
+             "Cache-Control: no-cache\r\n"
+             "Connection: close\r\n\r\n"
+             R"({"error":"kein status_provider konfiguriert"})";
+    }
+    send_all(fd, resp.data(), resp.size());
     client_done();
     return;
   }
@@ -661,6 +780,22 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
       avail = (size_t)(head - cursor);
     }
     if (avail == 0) {
+      // LECK-FIX (Client-Slots): Steht hier keine Audio an, wuerde der Task
+      // sonst ewig im vTaskDelay-Loop hangen — er merkt NICHT, wenn der
+      // Client stumm verschwindet (Tab geschlossen, Sleep, WLAN weg). Dann
+      // bleibt clients_active dauerhaft zu hoch; nach max_clients Versuchen
+      // ist der Server fuer alle unerreichbar (Counter >= Max -> ablehnen).
+      // Deshalb: nicht-blockierender Probe-Lescheck auf FIN(0)/RST(-1).
+      char probe[8];
+      const ssize_t pr = ::recv(fd, probe, sizeof(probe), MSG_DONTWAIT);
+      if (pr == 0) {
+        ESP_LOGI(TAG, "Stream-Client geschlossen (FIN, idle) — Slot zurueckgegeben");
+        break;
+      }
+      if (pr < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        ESP_LOGI(TAG, "Stream-Client Fehler (idle, errno %d) — Slot zurueckgegeben", errno);
+        break;
+      }
       vTaskDelay(pdMS_TO_TICKS(2));
       continue;
     }
