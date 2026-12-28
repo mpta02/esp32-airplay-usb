@@ -821,8 +821,22 @@ bool RaopServer::receive_packet_(size_t index) {
   data += 12;
   received -= 12;
   xSemaphoreTake(this->audio_mutex_, portMAX_DELAY);
-  if (!this->recording_ || (this->have_flush_timestamp_ &&
-      flush_samples(timestamp, FRAME_SAMPLES, this->flush_timestamp_) == FRAME_SAMPLES)) {
+  if (!this->recording_) {
+    if (!this->remote_paused_.load()) {
+      xSemaphoreGive(this->audio_mutex_);
+      return true;  // RTP vor RECORD; RECORD ruft danach reset_audio_ ohnehin.
+    }
+    // Bug B fix: Der Sender setzt den RTP-Fluss nach PAUSE fort, ohne ein neues
+    // RECORD/FLUSH zu senden. Without this trigger recording_ bleibt false fuer immer
+    // und alle Audio-Pakete nach der Pause wurden verworfen (Stille bei Play).
+    this->remote_paused_.store(false);
+    this->recording_ = true;
+    ESP_LOGI(TAG, "Sender resumed: erstes Audio-RTP nach PAUSE (seq=%u ts=%u) — recording geoeffnet",
+             unsigned(sequence), timestamp);
+    this->source_->stream_resumed();
+  }
+  if (this->have_flush_timestamp_ &&
+      flush_samples(timestamp, FRAME_SAMPLES, this->flush_timestamp_) == FRAME_SAMPLES) {
     xSemaphoreGive(this->audio_mutex_);
     return true;
   }
