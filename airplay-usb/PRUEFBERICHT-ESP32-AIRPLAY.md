@@ -377,3 +377,41 @@ web_stream_zuschauer, web_stream_gesamt), `quelle` (airplay_aktiv).
 - Smoke-Test weiterhin grün (Volume/Mute/Play/Pause/Stop, AirPlay-Decoder
   errors=0, Gerät stabil).
 
+---
+
+## 13 Nachtrag 8: Client-Slot-Leck — „nach einigen Reloads geht nichts mehr" (2026-12-28)
+
+**Symptom (Nutzer):** Mehrfaches Neuladen der Web-Seite → Client-Zähler
+steigt, irgendwann ist das Webinterface nicht mehr erreichbar, während der
+AirPlay-Empfang („der Stream") weiterläuft. Vorher: „Ton digital defekt".
+
+**Diagnose (empirisch, nicht geraten):** Live-Logs zeigten `Clients: 4` =
+genau `max_clients`, jede neue Verbindung wurde mit „Max. Clients erreicht"
+abgewiesen, `bytes_sent` eingefroren. Controlled Experiments (Hartreset →
+Baseline → Reload-Serie → Idle-Verbindungen → hart geschlossene
+Stream-Verbindung) isolationierten den Lekker:
+
+**Ursache:** Ein Stream-Client-Task, dessen Peer stummverschwindet
+(Tab geschlossen, Laptop-Sleep, WLAN-Weg) und zu dem gerade KEINE Audio
+läuft, hing ewig in seiner `vTaskDelay(2ms)`-Warteschleife: Er rief nie
+`recv`/`send` auf und konnte daher nicht merken, dass der Peer fort ist.
+Jeder solcher Zombie belegte dauerhaft einen Slot. Nach `max_clients`
+stellen wurde alles abgewiesen — HTTP-Server tot, AirPlay-Empfang lief
+weiter (eigener Socket-Pfad). Die „digital defekten" Töne waren Beipack des
+überlasteten/inkonsistenten Serverzustands.
+
+**Fix (drei Bausteine, `http_audio_stream.cpp`):**
+1. FIN/RST-Probe: `recv(MSG_DONTWAIT)` im Idle-Zweig der Streaming-Schleife
+   → FIN (0) / RST (-1) gibt den Slot sofort frei.
+2. TCP-Keepalive (idle 10 s / intvl 5 s / cnt 3) für stumme Peers.
+3. Robuster accept-Loop: Fehler (z.B. EMFILE) töten den Server nicht mehr
+   dauerhaft (1-s-Backoff + Weiterversuch statt Break + Task-Ende).
+Zusätzlich `max_clients` 4→6 (Puffer für Browser-Bursts/Preconnect).
+
+**Verifiziert (controlled Experiments nach dem Flash):** Reload-Serien
+(6×) → Zähler bleibt auf Basiswert; 4 Idle-Verbindungen → werden nach
+RCVTIMEO freigegeben; hart geschlossene Stream-Verbindung (FIN) → Slot
+sofort frei; 60-s-Monitor ohne Eingriff → `active` stabil bei 1–2, während
+`total` weiterstieg (fremde Verbindungen kamen und gingen — alles wurde
+freigegeben). Vorher: monoton steigend bis max, dann tot.
+
