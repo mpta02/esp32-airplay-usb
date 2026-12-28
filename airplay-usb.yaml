@@ -8,7 +8,7 @@
 #
 # Signalweg:
 #   iPhone/Mac --AirPlay/UDP--> RTSP+ALAC-Dekode (44.1k) -> media_source
-#   -> fan_out (lokale Component) -> [usb_audio 44.1k/16/Stereo -> USB-Karte]
+#   -> fan_out (lokale Component) -> [usb_audio_auto -> USB-Karte (UAC1/UAC2)]
 #                                  + [http_audio_stream 44.1k/16/Stereo -> LAN]
 #
 # Warum ein Fan-out und nicht zwei media_player?
@@ -17,12 +17,12 @@
 #   EIN media_player auf den Fan-out; der Fan-out verteilt an die Kinder.
 #
 # Voraussetzungen:
-#   - ESPHome >= 2026.10 (usb_audio wurde 10/2026 in ESPHome dev gemergt)
+#   - ESPHome >= 2026.12.2 (USB-Host mit FIFO-Konfiguration)
 #   - ESP32-S3 mit PSRAM, framework: esp-idf (Arduino geht nicht)
 #   - ESPHome-AirPlay-Component (inventor7777/ESPHome-AirPlay, AirPlay 1 / RAOP)
 #
 # Hinweis für künftige KI-Modelle/Agenten: Die lokalen Components
-# components/fan_out und components/http_audio_stream sind Teil dieses Repos
+# components/fan_out, components/http_audio_stream und components/usb_audio_auto sind Teil dieses Repos
 # (mpta02/esp32-airplay-usb). Vor jedem Build/Flash den Stand mit dem Remote
 # abgleichen. Reihenfolge in der speaker:-Liste ist VERBINDLICH: Kinder
 # (usb_spk, http_spk) vor dem fan_out-Eintrag (cg.get_variable).
@@ -30,12 +30,17 @@
 esphome:
   name: airplay-usb
   friendly_name: AirPlay USB
+  min_version: 2026.12.2
 
 esp32:
   board: esp32-s3-devkitc-1     # ggf. anpassen: dein konkretes S3-Board
   variant: esp32s3
   framework:
     type: esp-idf
+    sdkconfig_options:
+      CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE: "4096"
+      CONFIG_ESP_CONSOLE_SECONDARY_NONE: "y"
+      CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG: "n"
 
 psram:
   mode: octal                   # PSRAM-Pins des Boards beachten (80 MHz octal bei N8R8)
@@ -58,19 +63,15 @@ api:
   reboot_timeout: 0s
 
 # --- USB-Host-Funktion -------------------------------------------------
-usb_audio:
-  id: usb_audio_id
+usb_host:
+  enable_hubs: true
 
 # --- Audio-Ausgänge: USB-Karte, HTTP-Stream, Fan-out -----------------------
 # Reihenfolge ist verbindlich: Kinder zuerst, fan_out zuletzt.
 speaker:
-  # 1) Physische USB-Soundkarte (Standard-UAC-Treiber, Hot-Plug)
-  - platform: usb_audio
+  # 1) Physische USB-Soundkarte. Nur dieser Zweig passt das Geräteformat an.
+  - platform: usb_audio_auto
     id: usb_spk
-    usb_audio_id: usb_audio_id
-    sample_rate: 44100           # AirPlay/RAOP liefert 44.1k; keine Resampling noetig -> bit-exakt
-    bits_per_sample: 16bit
-    num_channels: 2
 
   # 2) HTTP-Stream-Gateway (Web-UI + /stream.wav + /debug, Basic-Auth optional)
   - platform: http_audio_stream
@@ -106,16 +107,16 @@ speaker:
       wifi_ap_record_t wifi_info;
       const bool wifi_ok = (esp_wifi_sta_get_ap_info(&wifi_info) == ESP_OK);
       const int rssi = wifi_ok ? (int)wifi_info.rssi : 0;
-      const bool card = usb_audio_id->is_speaker_available();
+      const bool card = usb_spk->is_speaker_available();
       const bool usb_running = usb_spk->is_running();
       const bool usb_played_out = usb_spk->is_played_out();
       // Achtung: Lokaler Name darf NICHT wie das globale ID-Objekt heißen
       // (sonst Shadowing im Initializer -> "const bool"-Fehler).
-      const bool airplay_on = airplay_active != nullptr && airplay_active->state;
+      const bool airplay_on = airplay_active->state;
       snprintf(buf, sizeof(buf),
         "{\"system\":{\"uptime_s\":%lu,\"heap_free\":%lu,\"heap_min_free\":%lu,"
         "\"wifi_verbunden\":%s,\"wifi_rssi\":%d},"
-        "\"ausgaenge\":{\"usb_karte\":%s,\"usb_laufen\":%s,\"usb_geplayed_out\":%s,"
+        "\"ausgaenge\":{\"usb_karte\":%s,\"usb_laufen\":%s,\"usb_geplayed_out\":%s,\"usb_status\":\"%s\","
         "\"web_stream_zuschauer\":%lu,\"web_stream_gesamt\":%llu,"
         "\"http_verbindungen_aktiv\":%lu,\"http_verbindungen_gesamt\":%llu},"
         "\"quelle\":{\"airplay_aktiv\":%s}}",
@@ -123,7 +124,7 @@ speaker:
         (unsigned long)esp_get_free_heap_size(),
         (unsigned long)esp_get_minimum_free_heap_size(),
         wifi_ok ? "true" : "false", (int)rssi,
-        card ? "true" : "false", usb_running ? "true" : "false", usb_played_out ? "true" : "false",
+        card ? "true" : "false", usb_running ? "true" : "false", usb_played_out ? "true" : "false", usb_spk->connection_status(),
         // web_stream_zuschauer/gesamt zaehlen jetzt Echte Audio-Stream-Verbindungen
         // (vorher: alle TCP-Verbindungen — daher sah man „immer 1" durch die
         // 2-Sekunden-Polls der eigenen Seite, die sich selbst mitzaehlte).
@@ -142,19 +143,12 @@ speaker:
     output_speakers: [usb_spk, http_spk]
 
 # --- Sichtbarkeit: Senke (USB-Soundkarte) ---------------------------------
-# Zwei öffentliche Accessor-Ebenen, die Template-Sensoren direkt lesen:
-#   1. USBAudio::is_speaker_available()  -> ist ueberhaupt ein UAC-Geraet
-#      eingesteckt und geoeffnet? (auch im Idle true; wird bei Hot-Unplug false)
-#   2. Speaker-Basis (is_running/is_stopped/is_played_out) -> laeuft gerade Audio?
-# Damit ist Hot-Plug/Hot-Unplug ohne Reflash sichtbar:
-#   - Karte eingesteckt + Stream laeuft   -> "verbunden — laeuft"
-#   - Karte eingesteckt, nichts am Abspielen -> "verbunden — idle"
-#   - Karte gezogen oder Format abgelehnt  -> "getrennt/abgelehnt"
+# Die USB-Komponente meldet Hot-Plug und ob ein Wiedergabemodus geöffnet ist.
 binary_sensor:
   - platform: template
     id: usb_card_connected
     name: "USB-Soundkarte verbunden"
-    lambda: "return id(usb_audio_id)->is_speaker_available();"
+    lambda: "return id(usb_spk)->is_speaker_available();"
 
 text_sensor:
   - platform: template
@@ -162,7 +156,11 @@ text_sensor:
     name: "USB-Soundkarte Zustand"
     update_interval: 500ms
     lambda: >-
-      if (!id(usb_audio_id)->is_speaker_available()) return "getrennt/abgelehnt";
+      const std::string status = id(usb_spk)->connection_status();
+      if (status == "host_error") return "USB-Host-Fehler";
+      if (status == "negotiating") return "USB-Audioformat wird geprüft";
+      if (status == "unsupported") return "kein passender USB-Wiedergabemodus";
+      if (status == "waiting") return "warte auf USB-Soundkarte";
       if (id(usb_spk)->is_running() && !id(usb_spk)->is_played_out()) return "verbunden — läuft";
       return "verbunden — idle (warte auf Quelle)";
 
@@ -194,7 +192,7 @@ external_components:
   # Fixes) — damit ist das Projekt "ein einziges Programm" und Fixes überleben keinen
   # Re-Download. Upstream-Neuerungen wollen bewusst integriert/geprüft werden, dann
   # Vendortext aktualisieren. Fixes-Protokoll: PRUEFBERICHT-ESP32-AIRPLAY.md.
-  # Lokale Components ./components/airplay, ./components/fan_out, ./components/http_audio_stream.
+  # Lokale Komponenten, einschließlich der USB-Audio-Ausgabe.
   - source: components
 
 media_source:

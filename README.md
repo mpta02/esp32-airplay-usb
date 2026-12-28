@@ -5,18 +5,16 @@ Es gibt **zwei koexistierende Ausgabe-Varianten** (eigene YAML je Variante):
 
 | Variante | YAML | Ausgabe |
 |---|---|---|
-| **USB (Dual)** | `airplay-usb.yaml` | **beides gleichzeitig:** externe USB-Soundkarte (UAC 1.0, z. B. CM108-Dongle) an OTG-Port **und** HTTP-Stream-Gateway im LAN (Fan-out, siehe unten) |
+| **USB (Dual)** | `airplay-usb.yaml` | **beides gleichzeitig:** externe USB-Soundkarte (UAC 1.0 oder 2.0 mit Full-Speed-Wiedergabe) an OTG-Port **und** HTTP-Stream-Gateway im LAN (Fan-out, siehe unten) |
 | **Gateway** | `airplay-gateway.yaml` | nur HTTP-Audio-Stream im LAN (Icecast/Internetradio-artig) |
 
 ➜ **Dual-Ausgabe in einer Firmware:** Die USB-Variante hat einen eigenen
 Fan-out-Speaker (`components/fan_out`), der jeden Chunk **gleichzeitig** an
-beide Ausgänge schreibt — USB-Soundkarte und Web-Stream-Hörer bekommen dieselben
-Bytes (bit-exakt, kein Resampling).
+beide Ausgänge schreibt. Der HTTP-Stream bleibt bei 44,1 kHz, 16 Bit, Stereo.
+Der USB-Speaker handelt das USB-Wiedergabeformat aus und passt seinen Zweig bei
+Bedarf daran an.
 
-➜ **Jedes Gerät mit 2-Kanal-Ausgang kann Endpunkt sein** — inkl. USB-Docks/Hubs:
-siehe Abschnitt „Universelle Endpunkte“ unten.
-
-Beide nutzen dieselbe AirPlay-Component (`inventor7777/ESPHome-AirPlay`) und
+Beide nutzen dieselbe lokale AirPlay-Component in `components/airplay` und
 dasselbe Board (ESP32-S3 mit PSRAM, `framework: esp-idf`).
 
 ## Variante Gateway: HTTP-Audio-Stream
@@ -163,47 +161,61 @@ braucht, müsste auf einen klassischen ESP32 (ohne S3-Suffix) ausweichen.
 | Teil | Anmerkung |
 |---|---|
 | ESP32-S3-Devboard mit PSRAM | OTG an GPIO19 (D−) / GPIO20 (D+); USB-C-Port des Devkits = OTG-Port |
-| Standard-USB-Soundkarte | beliebiger UAC-1.0-Dong (CM108/SSS), Line-out -> Amp/Aktivlautsprecher |
+| Standard-USB-Soundkarte | UAC 1.0 oder 2.0 mit PCM-Wiedergabe im Full-Speed-Modus, beispielsweise ein CM108-Dongle oder ein Mischpult mit passendem USB-Modus |
 | Optional: aktives USB-Hub | nur falls das Devboard der Soundkarte nicht genug VBUS (5 V) liefert |
 | Netzteil | das Board braucht eigenen Netzteil-Anschluss; USB-Dongs aus dem Bus funktionieren meist mit < 100 mA |
 
+Beim YD-ESP32-S3 führt die rückseitige Brücke `USB-OTG` die 5-V-Schiene auf
+VBUS der nativen Buchse `USB`. `IN-OUT` gehört zum 5-V-Pin der Stiftleiste.
+Bei einem abweichenden Board die Belegung vor dem Löten prüfen. Das Board
+über `COM` speisen und am nativen Port VBUS gegen GND messen. Die CC-Pins der
+YD-Buchse haben feste Pulldowns. Für den Host-Test eignet sich ein passiver
+USB-C-auf-USB-A-OTG-Adapter mit Datenleitungen. Ein USB-Mischpult kommt an
+`USB`, der Flash- und Loganschluss bleibt `COM`. Bei gebrücktem VBUS darf am
+nativen Port keine zweite Stromquelle angeschlossen werden.
+[Herstellerschaltplan](https://github.com/vcc-gnd/YD-ESP32-S3/blob/main/5-public-YD-ESP32-S3-Hardware%20info/YD-ESP32-S3-SCH-V1.4.pdf)
+
 ## Flashen
+
+Für den USB-Build ESPHome 2026.12.2 oder neuer verwenden. Für einen
+reproduzierbaren Test wurde ESPHome 2026.12.2 verwendet. Die Zugangsdaten
+stehen in der lokalen, von Git ignorierten `secrets.yaml`.
 
 ```bash
 # secrets.yaml: wifi_ssid / wifi_password eintragen
 esphome compile airplay-usb.yaml          # USB-Variante
 esphome compile airplay-gateway.yaml      # Gateway-Variante
-esphome upload <yaml>                      # erster Flash ueber USB (COM-Port)
+esphome upload airplay-usb.yaml --device COM4   # COM-Port bei Bedarf anpassen
 esphome dashboard <yaml>                   # danach alles per OTA/Web-UI
 ```
 
 Das Gerät taucht im Control Center des iPhones als AirPlay-Lautsprecher auf.
 
-## Hinweis zu Formaten
+## USB-Audioformate
 
-- AirPlay/RAOP liefert fest **44.1 kHz / 16-bit / Stereo**.
-- Default-Konfiguration: `sample_rate: 44100` -> bit-exakter Pfad ohne Resampling.
-- Falls die alte USB-Karte nur 48 kHz aushandelt (USB-Variante): auf `48000`
-  setzen, dann übernimmt der native Resampler der speaker_pipeline.
-- Die Gateway-Variante hat diesen Punkt nicht: Sie erfindet das Format selbst
-  (WAV-Header wird aus der Speaker-Konfiguration erzeugt).
-- Diagnose-Sensoren (`decode_errors`, `output_drops`, `late_frames`) zeigen, ob
-  das Setup stabil laeuft: alle sollten bei 0 bleiben.
+- Der AirPlay-Eingang und der WAV-Stream arbeiten mit 44,1 kHz, 16 Bit und Stereo.
+- USB wählt ein vom Gerät angebotenes PCM-Format. Stereo hat Vorrang, danach
+  folgen Mehrkanalmodi mit L/R auf dem ersten Paar und Monomodi mit L/R-Mix.
+  Bei Stereo ist 44,1 kHz bevorzugt, gefolgt von 48 kHz. Die Firmware resampelt
+  bei Bedarf und packt PCM in die vom Gerät gemeldeten Sample-Slots.
+- Der ESP32-S3 arbeitet mit USB Full Speed. Ein Gerät braucht einen passenden
+  PCM-Wiedergabemodus mit einem isochronen OUT-Endpunkt, der in das 600-Byte-FIFO
+  passt. High-Speed-pflichtige Geräte und proprietäre Treiber bleiben außerhalb
+  dieses Setups. Ein Mischpult mit wählbarem USB-Modus lässt sich meist in seinem
+  Class-Compliant-Modus und mit 44,1 oder 48 kHz betreiben. Der UAC1-Treiber
+  wertet keinen separaten Feedback-Endpunkt aus. Der UAC2-Treiber unterstützt
+  explizites Feedback, aber kein implizites Feedback über einen Capture-Stream.
+- Diagnose-Sensoren wie `decode_errors`, `output_drops` und `late_frames`
+  zeigen Störungen in der AirPlay-Pipeline an.
 
-## Universelle Endpunkte: jedes Gerät mit 2-Kanal-Ausgang
-
-Das Projekt ist absichtlich hardware-offen auf der Ausgabeseite: AirPlay/RAOP
-liefert fest 44,1 kHz/16-bit/Stereo-PCM, und beide Varianten geben genau dieses
-Format heraus (Gateway: WAV-Header wird aus der Speaker-Konfiguration erzeugt;
-USB: Standard-UAC 1.0). **Jedes Gerät, das einen 2-Kanal-Ausgang hat, ist damit
-ein möglicher „Lautsprecher“** — parallel, bis `max_clients` (Default 4):
+## Endpunkte
 
 | Endpunkt | Variante | Anbindung | Hinweise |
 |---|---|---|---|
 | PC/Laptop (Klinke **oder USB-Dock/Hub**) | Gateway | Browser → `http://airplay-gateway.local:8080/` oder VLC → Netzwerk-Stream | Siehe Dock-Abschnitt unten |
 | Smartphone/Tablet per USB-C-/Lightning-DAC | Gateway | Browser oder VLC-App am Gerät | DACs sind Standard-UAC, bus-powered meist ausreichend |
 | TV-Box/Streamer (Android, Kodi, VLC, Radio-App) | Gateway | URL-Eingabedialog des Players | jeder HTTP-fähige Player tut es |
-| Externe USB-Soundkarte direkt am ESP32 | USB | Karte → ESP32-OTG-Port (COM-Port bleibt frei für Flashen) | ESP32 ist hier USB-**Host**; beliebiger UAC-1.0-Dong |
+| Externe USB-Soundkarte direkt am ESP32 | USB | Karte → ESP32-OTG-Port (COM-Port bleibt frei für Flashen) | ESP32 ist USB-Host für passende UAC1- und UAC2-Wiedergabegeräte |
 
 ### USB-Docks/Hubs (Audio + HDMI + Netzwerk in einem) — was zu beachten ist
 
@@ -212,12 +224,8 @@ ein möglicher „Lautsprecher“** — parallel, bis `max_clients` (Default 4):
   erkannt (WASAPI/CoreAudio/PulseAudio) — HDMI und LAN bleiben ungenutzt, es
   braucht keine Treiber und nichts zu konfigurieren. Der Audio-Ausgang des Docks
   ist damit einer der universellsten Endpunkte überhaupt.
-- **Samplerate:** Viele (günstige) Docks verhandeln 48 kHz statt 44,1 kHz.
-  Beim **Gateway** ist das harmlos: Der ESP32 sendet fest 44,1 kHz, das
-  Client-Betriebssystem resampelt bei Bedarf im Shared-Mode (Mixer) auf die
-  Gerättrate — optisch/akustisch transparent. Bei der **USB-Variante** (Karte
-  hängt am ESP32) muss falls nötig `sample_rate: 48000` gesetzt werden; dann
-  übernimmt der Resampler der Speaker-Pipeline.
+- **Samplerate:** Der Gateway-Client passt die Rate bei Bedarf an sein lokales
+  Gerät an. In der USB-Variante handelt der ESP32 die Rate beim Anstecken aus.
 - **Versorgung (nur USB-Variante mit Hub):** hängt die Soundkarte hinter einem
   passiven Hub am ESP32, kann die VBUS-Versorgung knapp werden → aktives Hub
   bevorzugen. Der Hub selbst wird vom USB-Host des ESP32 nur als Verteiler
@@ -247,15 +255,20 @@ die öffentlichen State-Accessor der Komponenten:
 
 | Entity | Quelle im Code | Bedeutung |
 |---|---|---|
-| `USB-Soundkarte verbunden` (binär) | `USBAudio::is_speaker_available()` | true, sobald ein UAC-Gerät eingesteckt und geöffnet ist — **auch im Idle**; false bei Hot-Unplug oder abgelehntem Format |
-| `USB-Soundkarte Zustand` (Text) | Kombination beider Ebenen | `getrennt/abgelehnt` → `verbunden — idle (warte auf Quelle)` → `verbunden — läuft` |
+| `USB-Soundkarte verbunden` (binär) | `AutoUSBSpeaker::is_speaker_available()` | true, sobald ein PCM-Wiedergabemodus geöffnet ist, auch im Idle |
+| `USB-Soundkarte Zustand` (Text) | Verbindung und Wiedergabe | wartet auf Karte, prüft USB-Audioformat, kein passender Modus, verbunden oder Host-Fehler |
 | `Web-Stream Zuschauer` (Text, nur Dual) | `HttpAudioStreamSpeaker::get_active_clients()/get_total_clients()` | `N aktiv / M gesamt` — wer horcht gerade |
 
-Damit ist **Hot-Plug/Hot-Unplug ohne Reflash sichtbar**: Karte rein →
-`verbunden — idle`; AirPlay startet → `verbunden — läuft`; Karte raus →
-`getrennt/abgelehnt`. Der USB-Host-Treiber der Komponente verwaltet
-Connect/Disconnect-Ereignisse selbst (UAC-Deskriptor-Wiedererkennung beim
-Erstecken einer *anderen* Karte funktioniert analog).
+Beim Abziehen wird der USB-Status zurückgesetzt. Eine erneut oder neu
+angesteckte Karte wird ohne Neustart geprüft. Der HTTP-Stream läuft auch
+während des Aushandelns und bei fehlender Karte.
+
+Nach dem Flashen im Log nach `USB audio playback host` und beim Anstecken nach
+`UAC1` oder `UAC2` mit Rate, Kanalzahl und Slotbreite suchen. Der
+USB-Verbindungsstatus steht zusätzlich in `/debug.json` unter
+`ausgaenge.usb_status`. Den Hardwaretest mit einem 44,1-kHz-Dongle, einem
+48-kHz-Gerät und dem Mischpult durchführen. Während eines AirPlay-Streams die
+Karte einmal abziehen und wieder anstecken und Ton auf beiden Ausgängen prüfen.
 
 ### Monitoring-Skripte (AI2-Arbeitsverzeichnis, `scripts/`)
 
@@ -294,4 +307,5 @@ Die fertigen Artefakte liegen in `.esphome/build/airplay-usb/build/`:
 
 - https://github.com/inventor7777/ESPHome-AirPlay (AirPlay-Component, GPL-3.0)
 - https://github.com/esphome/esphome/pull/11728 (`usb_audio`, gemergt 10/2026)
-- https://components.espressif.com/components/espressif/usb_host_uac (UAC-Host-Treiber)
+- https://components.espressif.com/components/espressif/usb_host_uac (UAC 1.0)
+- https://components.espressif.com/components/averyy/usb_host_uac2 (UAC 2.0)
