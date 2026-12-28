@@ -754,3 +754,23 @@ ein fremdes Gerät im LAN (ARP-MAC-Abgleich: Board = 14-c1-9f-cd-9b-e8 = .120).
 - Schlussfolgerung: Solange hier geknarzt wird, liegt es UNHALB der eigenen Zähler, d. h. auf
   USB-Bus-/Karten-Ebene (URB-Scheduling-Jitter oder Underrun im internen FIFO der alten Karte —
   deren LED-Blinken ist der sichtbare Beweis). Diese Ebene kann debug.json nicht sehen.
+
+## FIX-Runde: Tonhöhen-Wackel (v0.1.0-alpha.3, 2026-12-29)
+- Nutzer hörte: Knacken weg (Bestätigung „A"), aber **Tonhöhe wackelt**.
+- Ursache gefunden: adaptive „Takt-Regelung" in stream_() setzte alle 2 s
+  `resampler_->set_ratio(Kartenrate/gemessene Quelle)` — das ist eine
+  versteckte **variable Abspielrate** (±0,6 %, gemessen 1,0884..1,1020)
+  und widersprach der ständigen Nutzer-Vorgabe „fixe SRC / keine variable
+  Abspielrate". → **STANDING RULE: Fixe Sample Rate Conversion nach
+  Sollvorgabe (ratio = Kartenrate/44100, einmalig in
+  configure_resampler_()). Nie wieder adaptiv nachregeln.**
+- Fix: set_ratio-Aufruf entfernt; Quellenraten-Messung bleibt als reine
+  Diagnostik (debug.json source_rate/ratio). Boot-Log verifiziert:
+  „Resampler fix konfiguriert: 44100 Hz -> 48000 Hz (ratio=1.088435)",
+  verhaeltnis stabil 1,088435.
+- Zu beobachtenden Neben-effect: Bei fixer Ratio pendelt die Puffer-Füllstand-
+  Differenz zwischen Quellen-Uhr und Karten-Uhr nicht mehr weg. Falls die
+  Quelle real z. B. -0,5 % unter 44,1 kHz läuft, leert der 64-KB-Puffer langsam
+  → periodische Underruns (tx_done-Zähler) wären dann der Beleg. Dann muss mit
+  Nutzer gesprochen werden (Optionen: Puffer Vergrößern ist kein Dauerfix bei
+  echtem Taktfehler; Sample-Insert nur bei Stille; Quelle prüfen).
