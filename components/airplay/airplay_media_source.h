@@ -55,6 +55,8 @@ class AirplayMediaSource final : public Component, public media_source::MediaSou
   void stream_ended();
   void sender_volume(float volume, bool muted);
   void stream_paused() { this->sender_paused_.store(true); }
+  // Bug B fix: RTP-Eingang nach Sender-PAUSE (Trigger in raop_server receive_packet_).
+  void stream_resumed() { this->sender_paused_.store(false); }
   size_t write_pcm(const uint8_t *data, size_t length);
   uint32_t output_delay_ms() const;
 
@@ -96,6 +98,7 @@ class AirplayMediaSource final : public Component, public media_source::MediaSou
   std::atomic<bool> session_active_{false};
   std::atomic<bool> output_enabled_{false};
   std::atomic<bool> sender_paused_{false};
+  bool last_sender_paused_seen_{false};  // edge detector in loop() only
   std::atomic<float> volume_request_{-1.0f};
   std::atomic<float> reported_volume_{-1.0f};
   std::atomic<bool> reported_mute_{false};
