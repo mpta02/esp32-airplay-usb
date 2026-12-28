@@ -19,9 +19,18 @@
 #include "esphome/components/speaker/speaker.h"
 #include "esphome/core/component.h"
 
+// ESP-IDF-Header für das optionale `status_provider`-Lambda in der YAML
+// (esp_get_free_heap_size, esp_wifi_sta_get_ap_info). Diese Header landen über
+// das generierte esphome.h AUCH im Hauptprogramm (main.cpp) — dort stehen sie
+// den YAML-Lambdas zur Verfügung. Ein `#include` direkt in einer YAML-Lambda
+// bleibt im Funktionskörper und ist dort für extern-"C"-Header illegal!
+#include <esp_system.h>
+#include <esp_wifi.h>
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -60,6 +69,18 @@ class HttpAudioStreamSpeaker : public speaker::Speaker, public Component {
   void set_ring_size(uint32_t size) { this->ring_size_request_ = size; }
   void set_stream_password(std::string password) { this->password_ = std::move(password); }
 
+  // Öffentlicher Zugriff für Template-Sensoren (Sichtbarkeit "wer hoert zu").
+  uint32_t get_active_clients() const { return this->clients_active_.load(); }
+  uint64_t get_total_clients() const { return this->clients_total_.load(); }
+
+  /// Optionaler Status/Debug-Provider (YAML-Lambda -> std::function<std::string()>).
+  /// Wird auf dem HTTP-Client-Task aufgerufen, wenn /debug.json angefragt wird;
+  /// sollte einen JSON-String liefern. Darf aus diesem Task heraus nur
+  /// threadsichere Accessor lesen (Atomics, ESP-IDF-APIs).
+  void set_status_provider(std::function<std::string()> provider) {
+    this->status_provider_ = std::move(provider);
+  }
+
  protected:
   bool has_unplayed_audio() const override;
 
@@ -88,6 +109,7 @@ class HttpAudioStreamSpeaker : public speaker::Speaker, public Component {
   uint32_t last_stats_ms_{0};
 
   // --- Konfiguration ----------------------------------------------------
+  std::function<std::string()> status_provider_;
   audio::AudioStreamInfo stream_info_{16, 2, 44100};
   uint16_t port_{8080};
   uint8_t max_clients_{4};
