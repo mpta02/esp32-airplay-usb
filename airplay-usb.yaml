@@ -41,6 +41,23 @@ esp32:
       CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE: "4096"
       CONFIG_ESP_CONSOLE_SECONDARY_NONE: "y"
       CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG: "n"
+      # WICHTIG / HARWARE-GRENZE (verifiziert 28.12.2026 via esp-idf#17707):
+      # Der ESP32-S3 hat INSGESAMT nur 256 Lines (1024 Byte) USB-FIFO RAM fuer
+      # ALLE Endpunkte; nach Controller-Overhead sind ~200 Lines (800 Byte) nutzbar.
+      # Der DWC-Host limitiert die EP-MPS auf die PTX-FIFO-Groesse:
+      #   BIAS_BALANCED:      PTX = D/8            =  32 Lines = 128 Byte
+      #   BIAS_PERIODIC_OUT:  PTX = Total-D/16-(D/8+3) = 149-150 Lines = 596-600 Byte
+      # PERIODIC_OUT ist damit das MAXIMUM, was der S3 hostseitig puffern kann.
+      # consequences: USB-Audio-Geraete mit ISO-Endpunkt-MPS <= ~596 Byte
+      # (z.B. alte USB-1.0-Soundkarten, viele UAC2-Dongles) funktionieren.
+      # Geraete mit MPS=1024 (volles FS-ISO-Paket, z.B. das Mischpult)
+      # sind HARDWARE-MAESSIG UNMOGLICH als Host-Ziel auf dem ESP32-S3:
+      # Espressif bestaetigt (esp-idf Issue #17707, 10/2025): "on the S3, you
+      # cannot fit a full Isochronous Full-Speed packet (up to 1023 bytes)".
+      # Dafuer waere ein ESP32-P4 noetig (4 KB USB-FIFO). RX-FIFO wird durch
+      # PERIODIC_OUT klein gestellt; nur relevant, wenn spater Capture/RX
+      # genutzt wird (dann BIAS_INwaehlen).
+      CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT: "y"
 
 psram:
   mode: octal                   # PSRAM-Pins des Boards beachten (80 MHz octal bei N8R8)
