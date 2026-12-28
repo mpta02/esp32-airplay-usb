@@ -80,6 +80,24 @@ void AutoUSBSpeaker::setup() {
 }
 
 void AutoUSBSpeaker::loop() {
+  // DIAG (Nachtrag 13): periodischer USB-Bus-Zustandsprobe, trennt
+  // "Enumeration scheitert auf Bus-Ebene" von "UAC-Treiber filtert Gerät raus".
+  static uint32_t last_probe = 0;
+  if (millis() - last_probe >= 5000) {
+    last_probe = millis();
+    uint8_t addrs[16];
+    int count = 0;
+    const esp_err_t err = usb_host_device_addr_list_fill(sizeof(addrs), addrs, &count);
+    if (err == ESP_OK) {
+      char list[80];
+      int off = 0;
+      for (int i = 0; i < count && off < (int)sizeof(list) - 4; ++i)
+        off += snprintf(list + off, sizeof(list) - off, "%s%u", i ? "," : "", addrs[i]);
+      ESP_LOGI(TAG, "DIAG bus: %d Gerät(e): %s", count, list);
+    } else {
+      ESP_LOGW(TAG, "DIAG bus: addr_list_fill: %s", esp_err_to_name(err));
+    }
+  }
   if (uint32_t frames = this->reported_frames_.exchange(0); frames != 0)
     this->audio_output_callback_.call(frames, esp_timer_get_time());
   auto state = speaker::STATE_RUNNING;
@@ -88,6 +106,7 @@ void AutoUSBSpeaker::loop() {
 }
 
 void AutoUSBSpeaker::driver_event_(uint8_t addr, uint8_t iface, uac_host_driver_event_t event, void *arg) {
+  ESP_LOGI(TAG, "DIAG UAC1 driver-event: addr=%u iface=%u event=%d", addr, iface, (int)event);
   if (event == UAC_HOST_DRIVER_EVENT_TX_CONNECTED) {
     auto *self = static_cast<AutoUSBSpeaker *>(arg);
     const Device device{addr, iface, false};
@@ -96,6 +115,7 @@ void AutoUSBSpeaker::driver_event_(uint8_t addr, uint8_t iface, uac_host_driver_
 }
 
 void AutoUSBSpeaker::driver_event_2_(uint8_t addr, uint8_t iface, uac2_host_driver_event_t event, void *arg) {
+  ESP_LOGI(TAG, "DIAG UAC2 driver-event: addr=%u iface=%u event=%d", addr, iface, (int)event);
   if (event == UAC2_HOST_DRIVER_EVENT_TX_CONNECTED) {
     auto *self = static_cast<AutoUSBSpeaker *>(arg);
     const Device device{addr, iface, true};
@@ -246,16 +266,34 @@ bool AutoUSBSpeaker::select_uac2_format_(uint8_t interface) {
   if (uac2_host_device_get_info(this->uac2_, info.get()) != ESP_OK)
     return false;
 
+  // DIAG (Nachtrag 13): Deskriptor-Dump, um die Format-Negotiation pruefbar zu machen.
+  ESP_LOGI(TAG, "DIAG UAC2 addr=%u event_iface=%u num_as_ifaces=%u",
+           this->device_.address, interface, info->num_as_ifaces);
+  for (uint8_t index = 0; index < info->num_as_ifaces; ++index) {
+    const auto &alt = info->as_ifaces[index];
+    ESP_LOGI(TAG, "DIAG UAC2 as_iface[%u]: iface_num=%u ep_addr=0x%02X max_pkt=%u "
+                  "nr_channels=%u bits=%u sub_slot=%u",
+             index, alt.interface_num, alt.ep_addr, alt.ep_max_packet_size,
+             alt.nr_channels, alt.bit_resolution, alt.sub_slot_size);
+  }
+
   uac2_sample_rate_range_t ranges[UAC2_MAX_SAMPLE_RATE_RANGES]{};
   uint8_t count = UAC2_MAX_SAMPLE_RATE_RANGES;
   const bool have_ranges = uac2_host_device_get_sample_rate_range(this->uac2_, ranges, &count) == ESP_OK && count != 0;
+  ESP_LOGI(TAG, "DIAG UAC2 ranges: have=%u count=%u", have_ranges ? 1u : 0u, (unsigned)count);
+  for (uint8_t i = 0; i < count; ++i)
+    ESP_LOGI(TAG, "DIAG UAC2 range[%u]: %lu-%lu step=%lu",
+             i, (unsigned long)ranges[i].min, (unsigned long)ranges[i].max, (unsigned long)ranges[i].res);
 
   std::vector<Candidate> candidates;
   for (uint8_t index = 0; index < info->num_as_ifaces; ++index) {
     const auto &alt = info->as_ifaces[index];
     if (alt.interface_num != interface || alt.ep_addr == 0 || (alt.ep_addr & 0x80) != 0 ||
-        alt.ep_max_packet_size > MAX_PACKET_BYTES)
+        alt.ep_max_packet_size > DEVICE_EP_MAX_PACKET_BYTES) {
+      ESP_LOGI(TAG, "DIAG UAC2 as_iface[%u] verworfen (iface=%u ep=0x%02X mps=%u)", index,
+               alt.interface_num, alt.ep_addr, alt.ep_max_packet_size);
       continue;
+    }
     Format format{0, alt.nr_channels, alt.bit_resolution, alt.sub_slot_size};
     if (have_ranges) {
       // Also try advertised nonstandard rates. Respect stepped clock ranges.
@@ -269,18 +307,24 @@ bool AutoUSBSpeaker::select_uac2_format_(uint8_t interface) {
     }
   }
   sort_candidates(candidates);
+  ESP_LOGI(TAG, "DIAG UAC2 Kandidaten nach Filter: %u", (unsigned)candidates.size());
 
   for (const auto &candidate : candidates) {
     const auto &format = candidate.format;
     if (this->lost_)
       break;
-    if (!format.fits())
+    if (!format.fits()) {
+      ESP_LOGI(TAG, "DIAG UAC2 Kandidat fits()=false: %lu Hz/%u ch/%u bit/%u byte",
+               (unsigned long)format.rate, format.channels, format.bits, format.slot_bytes);
       continue;
+    }
     const uac2_host_stream_config_t config = {
         .channels = format.channels, .bit_resolution = format.bits, .sample_freq = format.rate, .flags = 0,
     };
-    if (uac2_host_device_start(this->uac2_, &config) != ESP_OK)
+    if (uac2_host_device_start(this->uac2_, &config) != ESP_OK) {
+      ESP_LOGI(TAG, "DIAG UAC2 start fehlgeschlagen fuer %lu Hz/%u ch", (unsigned long)format.rate, format.channels);
       continue;
+    }
     uac2_host_stream_info_t active{};
     if (uac2_host_device_get_stream_info(this->uac2_, &active) != ESP_OK)
       return false;
