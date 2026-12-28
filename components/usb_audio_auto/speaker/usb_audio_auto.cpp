@@ -10,6 +10,8 @@
 #include <usb/usb_host.h>
 #include <vector>
 
+#include "fw_version.h"  // Generiert von scripts/alpha_release.py (VERSION + Git-Tag)
+
 namespace esphome::usb_audio_auto {
 
 static const char *const TAG = "usb_audio_auto";
@@ -59,6 +61,8 @@ static void sort_candidates(std::vector<Candidate> &candidates) {
 }
 
 void AutoUSBSpeaker::setup() {
+  // Versionierung: jeder auf dem Gerät laufende Stand ist ein GitHub-Tag (v<VERSION>).
+  ESP_LOGI(TAG, "Firmware %s", FW_VERSION);
   // KLICK-FIX (Knacken): 64-KB-Ring (≈373 ms bei 44,1 kHz/16 Bit/Stereo) statt 12 KB.
   // Der 12-KB-Ring lief beim Test auf 95,8 % High-Water + Drops => Jitter-Bursts
   // der Quelle wurden nicht abgepuffert. 64 KB nehmen Burst-Lücken auf.
