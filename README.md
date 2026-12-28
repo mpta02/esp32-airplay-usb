@@ -42,7 +42,7 @@ deshalb kein separates FS-Image):
 | Pfad | Inhalt |
 |---|---|
 | `/`, `/index.html` | HTML-Player: Play/Stop, Pegel-Oszilloskop, Live-Statistik |
-| `/stats.json` | JSON-Zähler (Clients aktiv/gesamt/langsam, Bytes gesendet/verworfen) |
+| `/stats.json` | JSON-Zähler in **zwei Ebenen**: `stream_active`/`stream_total` (echte Audio-Stream-Verbindungen) + `clients_active`/`clients_total` (alle TCP-Verbindungen inkl. Status-Polls), dazu langsam/Bytes |
 | `<mount>` (Default `/stream.wav`) | der eigentliche Audio-Stream (unverändert) |
 
 Der Player dekodiert den Int16-PCM-Stream per `fetch()` + Web Audio
@@ -104,7 +104,7 @@ Der Inhalt kommt aus dem optionalen YAML-Key `status_provider: !lambda` am
 rendert beliebige Verschachtelung automatisch. Die Dual-Variante meldet:
 
 - `system`: uptime_s, heap_free, heap_min_free, wifi_verbunden, wifi_rssi
-- `ausgaenge`: usb_karte, usb_laufen, usb_geplayed_out, web_stream_zuschauer, web_stream_gesamt
+- `ausgaenge`: usb_karte, usb_laufen, usb_geplayed_out, web_stream_zuschauer (= echte Stream-Zuschauer), web_stream_gesamt (= Stream gesamt), http_verbindungen_aktiv (= alle TCP-Verbindungen ohne Stream), http_verbindungen_gesamt
 - `quelle`: airplay_aktiv
 
 **Wichtige Constraint:** Das Provider-Lambda läuft auf dem HTTP-Client-Task →
