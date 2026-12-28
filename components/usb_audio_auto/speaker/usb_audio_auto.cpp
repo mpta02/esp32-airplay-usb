@@ -15,11 +15,12 @@
 namespace esphome::usb_audio_auto {
 
 static const char *const TAG = "usb_audio_auto";
-// KLICK-FIX: 49152 B = 256 ms bei 48 kHz/16-Bit/Stereo (192000 B/s).
-// Nutzer-Vorgabe: Puffer 100-500 ms, KEINE variable Abspielrate.
+// KLICK-FIX: 65536 B = 64 KiB = 341 ms bei 48 kHz/16-Bit/Stereo (192000 B/s).
+// Nutzer-Vorgabe: Puffer 200-800 ms Latenz, KEINE variable Abspielrate;
+// Puffer eine Zweierpotenz hoeher stellen (49152 -> 65536) auf Wunsch des Nutzers.
 // Grosser Treiberpuffer + Vorfuellen (connect_) => dauerhafte Margin,
 // die Karte hungert nie (keine Underrun-Klicks, kein LED-Blinken).
-static constexpr uint32_t DRIVER_BUFFER_BYTES = 49152;
+static constexpr uint32_t DRIVER_BUFFER_BYTES = 65536;
 static constexpr uint32_t WRITE_TIMEOUT_MS = 20;
 static constexpr uint32_t PLAYOUT_MS = 65;
 
@@ -552,7 +553,7 @@ void AutoUSBSpeaker::stream_() {
 // Backpressure), damit die Karte NIE hungert; Lücken werden so zu harmlosen
 // Stillen-Aussettern statt zu Klicks. Läuft nur <2 s nach letzten Quelldaten
 // (Session aktiv); bei Pause/Stop füllt das nicht endlos.
-// KLICK-FIX (Knacken): Füllt den Treiber-Ringbuffer (49152 B = 256 ms bei
+// KLICK-FIX (Knacken): Füllt den Treiber-Ringbuffer (65536 B = 341 ms bei
 // 48 kHz/16-Bit/Stereo) NON-BLOCKING bis zur Backpressure => Pegel@Capacity.
 // Danach hält die Backpressure (Write blockiert => Produktion wird auf
 // Kartenrate gedrosselt) den Pegel dauerhaft bei Capacity: Der Pegel pendelt
