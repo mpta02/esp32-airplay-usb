@@ -13,5 +13,13 @@ platformio.ini
 __pycache__/
 *.pyc
 
+# Projektlokales Python-venv und Temp-/Test-Arbeitsordner (nie ins Repo)
+.venv/
+tmp/
+
+# Capture-Daten (roh, gross)
+*.pcm
+*.wav
+
 # Build-Log
 build.log
