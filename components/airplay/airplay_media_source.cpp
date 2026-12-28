@@ -38,6 +38,10 @@ void AirplayMediaSource::loop() {
   if (this->session_active_.load() && !this->server_.is_aborting()) {
     if (generation != this->seen_generation_) {
       this->seen_generation_ = generation;
+      ESP_LOGI(TAG, "DIAG loop: Generation %u->%u, state=%d, session=%s, aborting=%s",
+               unsigned(this->seen_generation_ - 1), unsigned(generation), int(this->get_state()),
+               this->session_active_.load() ? "true" : "false",
+               this->server_.is_aborting() ? "true" : "false");
       if (this->get_state() == MediaSourceState::IDLE)
         this->request_play_uri_("airplay://current");
       else {
@@ -50,6 +54,18 @@ void AirplayMediaSource::loop() {
     } else if (this->sender_paused_.load()) {
       this->output_enabled_.store(false);
       this->set_state_(MediaSourceState::PAUSED);
+      this->last_sender_paused_seen_ = true;
+    } else if (this->last_sender_paused_seen_) {
+      // Bug B fix (edge-getriggert, NICHT every-loop!): Sender hat nach einer Pause
+      // wieder RTP gesendet (Trigger in raop_server receive_packet_). Output und State
+      // zurueck auf PLAYING. Sicher, weil dieser Zweig nur bei echter true->false-
+      // Transition feuert und active_source bereits gesetzt ist (Orchestrator-PLAYING
+      // ist dann ein No-op). Der untern WARNUNG beschriebene Every-Loop-Zwangsauf
+      // PLAYING bleibt weiter verboten!
+      this->last_sender_paused_seen_ = false;
+      ESP_LOGI(TAG, "Resume: Sender entpausiert — Output wieder aktiv");
+      this->set_state_(MediaSourceState::PLAYING);
+      this->output_enabled_.store(!this->output_flushing_.load());
     }
     // WARNUNG für künftige KI-Modelle: HIER darf KEIN Zweig „if state != PLAYING → set_state_(PLAYING)"
     // eingefügt werden! Ein solcher Zweig läuft VOR dem defer()ten request_play_uri_ der
@@ -61,6 +77,7 @@ void AirplayMediaSource::loop() {
   } else {
     this->output_enabled_.store(false);
     this->set_state_(MediaSourceState::IDLE);
+    this->last_sender_paused_seen_ = false;
   }
   // Flush only our owned pipeline. STOP/source replacement must never stop the next source's speaker.
   if (this->flush_requested_.load() || this->output_flushing_.load()) {
@@ -128,8 +145,14 @@ void AirplayMediaSource::loop() {
 
 bool AirplayMediaSource::play_uri(const std::string &uri) {
   if (!this->is_ready() || !this->has_listener() || !this->can_handle(uri) ||
-      !this->session_active_.load() || this->server_.is_aborting() || this->get_state() != MediaSourceState::IDLE)
+      !this->session_active_.load() || this->server_.is_aborting() || this->get_state() != MediaSourceState::IDLE) {
+    ESP_LOGW(TAG, "DIAG play_uri ABGELEHNT: ready=%d listener=%d can_handle=%d session=%s aborting=%s state=%d",
+             int(this->is_ready()), int(this->has_listener()), int(this->can_handle(uri)),
+             this->session_active_.load() ? "true" : "false", this->server_.is_aborting() ? "true" : "false",
+             int(this->get_state()));
     return false;
+  }
+  ESP_LOGI(TAG, "DIAG play_uri OK: uri=%s", uri.c_str());
   this->logged_audio_.store(false);
   this->set_state_(MediaSourceState::PLAYING);
   this->output_enabled_.store(!this->output_flushing_.load());
@@ -137,6 +160,8 @@ bool AirplayMediaSource::play_uri(const std::string &uri) {
 }
 
 void AirplayMediaSource::handle_command(MediaSourceCommand command) {
+  ESP_LOGI(TAG, "DIAG handle_command: cmd=%d session=%s aborting=%s", int(command),
+           this->session_active_.load() ? "true" : "false", this->server_.is_aborting() ? "true" : "false");
   switch (command) {
     case MediaSourceCommand::STOP:
       this->server_.abort_session();
@@ -178,6 +203,12 @@ void AirplayMediaSource::client_connected(const sockaddr_storage &client) {
   this->client_connected_.store(true);
 }
 void AirplayMediaSource::stream_started() {
+  // DIAGNOSTIK Bug B: jeder Link der Kette wird geloggt, damit der Bruchpunkt
+  // beim naechsten Nutzertest eindeutig im Log steht.
+  ESP_LOGI(TAG, "DIAG stream_started: aufgerufen, abort=%s session_active=%s gen=%u",
+           this->server_.is_aborting() ? "true" : "false",
+           this->session_active_.load() ? "true" : "false",
+           unsigned(this->stream_generation_.load()));
   if (this->server_.is_aborting()) return;
   this->sender_paused_.store(false);
   this->session_active_.store(true);
