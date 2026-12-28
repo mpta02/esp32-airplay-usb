@@ -62,7 +62,7 @@ Konfiguration (in `airplay-gateway.yaml`):
 | `num_channels` | 2 | Stereo |
 | `port` | 8080 | HTTP-Port |
 | `mount` | /stream.wav | Stream-Pfad; `/` und `/stats.json` sind Fest-entrypoints, alles andere → 404 |
-| `max_clients` | 4 | gleichzeitige Lausche |
+| `max_clients` | 6 | gleichzeitige Lausche (Browser-Bursts haben Puffer; siehe Leck-Fix) |
 | `buffer_size` | 65536 | Ringpuffer (wird auf Zweierpotenz, min. 64 KiB, aufgerundet) |
 | `stream_password` | — | optional Basic-Auth (Username egal) |
 
@@ -72,6 +72,21 @@ statt die AirPlay-Pipeline zu blockieren. Ohne aktive Clients wird verworfen
 (discard), damit der AirPlay-Empfang nie steht. Algorithmus wurde per
 Einzelfaden-Simulation verifiziert (T1–T4: discard, bit-exakter Fan-out,
 Trennung langsamer Clients, Multi-Client-Konsistenz).
+
+**Client-Slot-Leck (behoben 2026-12-28):** Ein Stream-Client-Task, dessen
+Peer stumm verschwindet (Tab geschlossen, Sleep, WLAN weg) und zu dem gerade
+keine Audio läuft, hing bisher ewig in seiner `vTaskDelay`-Warteschleife —
+er las den Socket nie und merkte nicht, dass der Peer fort ist. Jeder
+derartige Zombie belegte dauerhaft einen von `max_clients` Slots; nach
+`max_clients` Reloads wies der Server alles ab („nichts mehr erreichbar"),
+während der AirPlay-Empfang lief. Fix (drei Bausteine):
+1. **FIN/RST-Probe:** Im Idle-Zweig der Streaming-Schleife alle 2 ms ein
+   `recv(MSG_DONTWAIT)` — FIN (0) bzw. RST (-1) gibt den Slot sofort frei.
+2. **TCP-Keepalive** (idle 10 s, intvl 5 s, cnt 3) für stumme Peers.
+3. **Robuster accept-Loop:** Fehler (z.B. EMFILE) beenden den Server nicht
+   mehr dauerhaft, sondern 1-s-Backoff + Weiterversuch.
+Verifiziert durch controlled Experiments: Reload-Serien, Idle-Verbindungen
+und hart geschlossene Stream-Verbindungen geben ihre Slots wieder frei.
 
 ### Status-/Debug-Unterseite `/debug` (Web-UI)
 
