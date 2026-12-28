@@ -334,9 +334,14 @@ void HttpAudioStreamSpeaker::server_task_() {
       const int fd = ::accept(listen_fd, (struct sockaddr *)&client, &len);
       if (fd < 0) {
         if (errno == EINTR) continue;
-        ESP_LOGW(TAG, "accept() fehlgeschlagen (errno %d)", errno);
-        accept_failed = true;
-        break;
+        // RESILIENZ: niemals den Server dauerhaft totstellen (z.B. EMFILE bei
+        // Socket-Knappheit): loggen, 1 s Backoff, weiterprobieren. Der Listen-
+        // Socket bleibt offen; sobald wieder fds frei sind, laeuft der
+        // Server weiter, statt bis zum Reboot tot zu sein.
+        ESP_LOGW(TAG, "accept() fehlgeschlagen (errno %d) — Retry in 1 s", errno);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+        // (Schleife bleibt offen: kein break, kein Task-Ende.)
       }
       if (this->clients_active_.load() >= this->max_clients_) {
         ESP_LOGW(TAG, "Max. Clients (%u) erreicht — Verbindung abgelehnt", this->max_clients_);
@@ -520,6 +525,18 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
   };
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof(rto));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sto, sizeof(sto));
+
+  // TCP-Keepalive: erkennt stumm verstorbene Peers (WLAN weg, kein FIN),
+  // damit der Client-Slot spaetestens nach ~25 s zurueckgegeben wird.
+  // (FIN/RST faellt im Idle-Zweig ohnehin sofort auf — s.o.)
+  const int ka_on = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &ka_on, sizeof(ka_on));
+#ifdef TCP_KEEPIDLE
+  int ka_idle = 10, ka_intvl = 5, ka_cnt = 3;
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &ka_idle, sizeof(ka_idle));
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &ka_intvl, sizeof(ka_intvl));
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &ka_cnt, sizeof(ka_cnt));
+#endif
 
   auto client_done = [this, fd]() {
     this->clients_active_.fetch_sub(1);
@@ -763,6 +780,22 @@ void HttpAudioStreamSpeaker::client_task_body_(int fd) {
       avail = (size_t)(head - cursor);
     }
     if (avail == 0) {
+      // LECK-FIX (Client-Slots): Steht hier keine Audio an, wuerde der Task
+      // sonst ewig im vTaskDelay-Loop hangen — er merkt NICHT, wenn der
+      // Client stumm verschwindet (Tab geschlossen, Sleep, WLAN weg). Dann
+      // bleibt clients_active dauerhaft zu hoch; nach max_clients Versuchen
+      // ist der Server fuer alle unerreichbar (Counter >= Max -> ablehnen).
+      // Deshalb: nicht-blockierender Probe-Lescheck auf FIN(0)/RST(-1).
+      char probe[8];
+      const ssize_t pr = ::recv(fd, probe, sizeof(probe), MSG_DONTWAIT);
+      if (pr == 0) {
+        ESP_LOGI(TAG, "Stream-Client geschlossen (FIN, idle) — Slot zurueckgegeben");
+        break;
+      }
+      if (pr < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        ESP_LOGI(TAG, "Stream-Client Fehler (idle, errno %d) — Slot zurueckgegeben", errno);
+        break;
+      }
       vTaskDelay(pdMS_TO_TICKS(2));
       continue;
     }
