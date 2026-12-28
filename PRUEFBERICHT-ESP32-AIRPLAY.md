@@ -470,3 +470,51 @@ Nutzertest gegenprüfen.
 **Prinzip (Nutzer-Wunsch, gilt weiter):** Kein synthetischer Testsender —
 für jeden Audio-Nachweis wird das echte iPad/iPhone des Nutzers angefragt.
 
+---
+
+## 15 Nachtrag 10: Regression „iPad fliegt sofort raus" — eigener Fix vom gleichen Tag, korrigiert in Nachtrag 10 (2026-12-28)
+
+**Symptom nach dem Nachtrag-9-Flash:** Das iPad verlor sofort wieder die Verbindung zum
+Empfänger (Nutzerbericht). Diagnose vollständig autonom über API-Log-Mitschnitt
+(`tmp/log_watch.py` als Hintergrundprozess → Datei), Netzwerk-Scan und Code-Analyse.
+
+**Beweiskette (Live-Capture 08:48):**
+```
+RTSP RECORD → "State changed to PLAYING" → "Stream gestoppt" ×2
+→ "Pipeline 0: Failed to play URI: airplay://current"
+→ "State changed to IDLE" → RTSP FLUSH → "Sender disconnected" → Reconnect-Loop
+```
+
+**Ursache (Regression im eigenen Nachtrag-9-Fix):** Der dort ergänzte Zweig
+`else if (get_state() != PLAYING) → set_state_(PLAYING)` in `AirplayMediaSource::loop()`
+lief in der NEXTEN Main-Loop-Iteration — **vor** der Abarbeitung des `defer()`ten
+`request_play_uri_` aus dem Generation-Zweig. Die Quelle sprang damit „schwarz" auf
+PLAYING, bevor der Orchestrator (`speaker_source_media_player.cpp`) wusste, dass er
+selbst aktiv sein müsste. Der Orchestrator (`try_execute_play_uri_`) sah einen aktiven
+non-IDLE-Source → `handle_command(STOP)` → `abort_session()` + `stream_ended()` →
+`session_active_=false` → Retry scheiterte („Failed to play URI") → RTSP-Verbindung
+endete → iPad raus. Ohne den Zweig (Upstream-Verhalten) bleibt die State-Maschine
+konsistent: IDLE → defer()tes play_uri → PLAYING.
+
+**Fix:** Zweig entfernt; stattdessen Warnkommentar im Code (verortet in
+`components/airplay/airplay_media_source.cpp`): State-Übergänge IDLE→PLAYING
+gehören ausschließlich in `play_uri()`/`handle_command()`, nie nachträglich in `loop()`.
+Der Zusatz `output_enabled_.store(...)` im Generation-Zweig (else-Pfad) bleibt stehen —
+der ist verhaltensneutral für den Orchestrator (Upstream setzte dort ebenfalls PLAYING).
+
+**Noch offen / zu verifizieren:**
+1. ~~Nutzerwittest iPad nach diesem Fix~~ ✅ **VERIFIZIERT 2026-12-28:** Nutzer bestätigt
+   „iPad als AirPlay streamen, Handy drauf verbinden, Browser-Abspielung funktioniert
+   wieder“. Zählerbeleg: `bytes_sent` wuchs bis 24,8 MB, `consumed` exakt mit Realtime-Rate
+   (~176 kB/s), `errors=0`, `late`/`output_drops` eingefroren. Pause/Resume-Verhalten
+   (Punkt 2) noch nicht explizit getestet.
+2. `sender_paused_` hat keinen Resume-Pfad (nur `stream_paused()` setzt true; cleared nur
+   `stream_started()` bei neuem RECORD). Falls der iPad-Resume KEIN neues RECORD sendet,
+   bleibt der Output nach erstem Pause dauerhaft aus → dann Eingriff: Server-seitig in
+   `receive_audio_` bei eintreffenden Audio-Paketen während `remote_paused_` →
+   `source_->stream_resumed()` (neu: atomic false) + Transitionserkennung im Source-loop().
+   Erst mit Evidenz bauen, nicht präventiv.
+3. Netzwerk-Scan fand 192.168.222.87 mit offenem RAOP:5000 (`Server: AirTunes/220.68`
+   = echtes Apple-Gerät, z. B. Apple TV/HomePod im Netzwerk) — vermutlich harmlos,
+   aber falls iPad-Verbindungen sich werden „verflüchtigen", dort nachsehen.
+
