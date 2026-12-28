@@ -16,14 +16,14 @@
 
 namespace esphome::usb_audio_auto {
 
-// KLICK-FIX (2026-12-28): Resample-Verhältnis live nachstellbar.
-// Der ART-Resampler (esp-audio-libs) nutzt das Verhältnis pro Aufruf für den
-// Positionsvorschritt (outputOffset += 1/ratio); die Filterbank ist phasenbasiert
-// und unabhängig vom Verhältnis (bei Upsampling) -> Live-Änderung ist klick-frei
-// und ohne Re-Initialisierung (keine Puffer-Reallokation, kein Leak).
-// Damit kann die Eingangsrate der Quelle gemessen und das Verhältnis auf
-// Kartenrate/Eingangsrate gestellt werden: Ausgang läuft exakt mit der
-// Kartenrate => Treiber-Buffer läuft nie leer => keine Underrun-Klicks.
+// USER-VORGABE (2026-12-28/29): FIXE Sample Rate Conversion nach Sollvorgabe —
+// KEINE variable Abspielrate! Das Resample-Verhältnis wird einmalig in
+// configure_resampler_() fix aus der Config gesetzt (Kartenrate/SOURCE_RATE,
+// siehe Resampler::initialize() in esp-audio-libs) und läuft danach nie wieder.
+// Die alte adaptive Takt-Regelung (set_ratio alle 2 s) war eine versteckte
+// variable Abspielrate (±0,6 % Tonhöhen-Wackel) und wurde entfernt.
+// set_ratio() bleibt als technischer Hook erhalten, wird aber bewusst NICHT
+// aufgerufen — künftige Änderungen daran bitte gegen diese Vorgabe prüfen.
 class AdaptiveResampler : public esp_audio_libs::resampler::Resampler {
  public:
   using esp_audio_libs::resampler::Resampler::Resampler;
@@ -158,22 +158,15 @@ class AutoUSBSpeaker : public speaker::Speaker, public Component {
   uint8_t output_[WRITE_BUFFER_BYTES]{};
   uint32_t resampler_generation_{0};
 
-  // KLICK-FIX Takt-Regelung (nur Worker-Task, ausser die beiden Atomics:
-  // die liest das Main-Task ueber die Diag-Accessors):
+  // DIAGNOSTIK Quellenraten-Messung (nur Worker-Task; source_rate_ewma_ liest
+  // das Main-Task ueber diag_source_rate()). USER-VORGABE: FIXE Sample Rate
+  // Conversion nach Sollvorgabe, KEINE variable Abspielrate — die Messung wird
+  // NICHT mehr auf den Resampler angewandt (kein set_ratio() mehr), nur noch
+  // protokolliert (debug.json source_rate/ratio).
   uint32_t rate_window_start_ms_{0};
-  // KRITISCH: Der Regler muss die EXOGENE Quellenrate messen (Delta
-  // diag_play_requested_ = Original-Anfragen der Quelle, unabhaengig von uns),
-  // NICHT die endogene Resampler-Verbrauchsrate (diag_in_frames_)! Grund:
-  // Verbrauch = 48000/ratio (durch Write-Pacing erzwungen), also ist
-  // ratio = 48000/Verbrauch eine TAUTOLOGIE -> jeder beliebige ratio-Wert ist
-  // ein fester Punkt, ohne Störgrösse rastet der Regler nach Stop/Pause auf
-  // einen falschen Wert ein (beobachtet: 1.4425 statt 1.0884 => Tonhoehe
-  // +5 Halbtöne + Ring läuft über => Klicks). play_requested ist exogen
-  // (Quellen-Uhr) => stabiler Fixpunkt ratio = 48000/S_q => Verbrauch = S_q
-  // => Ring stabil, Tonhöhe korrekt.
   uint64_t rate_window_play_bytes_{0};
   std::atomic<float> source_rate_ewma_{0.0f};
-  std::atomic<float> applied_ratio_{0.0f};
+  std::atomic<float> applied_ratio_{0.0f};  // fix gesetzt in configure_resampler_()
 };
 
 }  // namespace esphome::usb_audio_auto
