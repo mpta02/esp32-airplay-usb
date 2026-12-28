@@ -50,12 +50,14 @@ void AirplayMediaSource::loop() {
     } else if (this->sender_paused_.load()) {
       this->output_enabled_.store(false);
       this->set_state_(MediaSourceState::PAUSED);
-    } else if (this->get_state() != MediaSourceState::PLAYING) {
-      // FIX (2026-12-28): Sender-Resume nach Pause/Sperr-Unterbrechung — kein Zweig reaktivierte
-      // bisher output_enabled_; State-Maschine blieb auf PAUSED, RTP lief trotzdem weiter.
-      this->set_state_(MediaSourceState::PLAYING);
-      this->output_enabled_.store(!this->output_flushing_.load());
     }
+    // WARNUNG für künftige KI-Modelle: HIER darf KEIN Zweig „if state != PLAYING → set_state_(PLAYING)"
+    // eingefügt werden! Ein solcher Zweig läuft VOR dem defer()ten request_play_uri_ der
+    // Generation-Erkennung, lässt die Quelle „schwarz" auf PLAYING springen, und der
+    // speaker_source-Orchestrator reagiert darauf mit STOP → abort_session → der Sender
+    // (iPad) fliegt sofort raus. Empirisch bewiesen 2026-12-28 (Log: „Failed to play URI"
+    // → „State changed to IDLE" → „Sender disconnected”). State-Übergänge IDLE→PLAYING
+    // gehören ausschließlich in play_uri()/handle_command(), nie in loop() nachträglich.
   } else {
     this->output_enabled_.store(false);
     this->set_state_(MediaSourceState::IDLE);
