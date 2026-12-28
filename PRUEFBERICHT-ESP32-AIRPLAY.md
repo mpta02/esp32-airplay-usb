@@ -736,3 +736,21 @@ ein fremdes Gerät im LAN (ARP-MAC-Abgleich: Board = 14-c1-9f-cd-9b-e8 = .120).
 3. **HTTP-Stream (Browser-Player)** funktioniert unabhängig davon bereits.
 4. Kein Software-Fix möglich: Die FIFO-Größe ist chipfest; eine Umgehung des HCD-Checks
    würde nur unvorhersehbare Datenkorruption erzeugen (Espressif-Doku).
+
+## Statusfeststellung (vom Nutzer bestätigt, 2026-12-28)
+- **Aktive Topologie: nur die alte Standard-USB-Soundkarte** (Senke). Das
+  Mischpult war/ist **nicht kompatibel** zum ESP-OTG-Host (UAC-FIFO-Grenze,
+  siehe oben) und wird nicht mehr als Senke verwendet. Der Knack-Testlauf
+  läuft damit ausschließlich über die alte Karte.
+- Konsequenz für die Knacken-Analyse: Die beobachteten Klicks/LED-Blinker
+  stammen von der alten Karte (Underrun-Verhalten, kleine FIFO/MPS).
+
+## Live-Messung v0.1.0-alpha.2 (64-KiB-Treiberpuffer), 2026-12-28
+60-s-Fenster, 12×5 s, aktive AirPlay-Übertragung vom iPad:
+- Eingang stabil ~44,08–44,62 kFrames/s (=44,1 kHz ✓), device-eigene Schätzung 43,6–44,1 kHz
+- Ausgang ~48,3–48,7 kFrames/s (Karte 48 kHz), Ratio-Messung 1,088–1,102 (Soll 1,0884) ✓
+- **play_dropped=0, xfer_error=0, tx_done(Underrun)=0, write_fails=0, timeouts=0, signal_lost=0, silence_fill=0**
+  über 60 s → ESP-Pipeline lief absolut sauber; ring_high_water stieg nur noch in 2 von 12 Fenstern leicht an.
+- Schlussfolgerung: Solange hier geknarzt wird, liegt es UNHALB der eigenen Zähler, d. h. auf
+  USB-Bus-/Karten-Ebene (URB-Scheduling-Jitter oder Underrun im internen FIFO der alten Karte —
+  deren LED-Blinken ist der sichtbare Beweis). Diese Ebene kann debug.json nicht sehen.
