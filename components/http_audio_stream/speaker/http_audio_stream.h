@@ -70,8 +70,17 @@ class HttpAudioStreamSpeaker : public speaker::Speaker, public Component {
   void set_stream_password(std::string password) { this->password_ = std::move(password); }
 
   // Öffentlicher Zugriff für Template-Sensoren (Sichtbarkeit "wer hoert zu").
+  // Zwei getrennte zaehler-Ebenen (Anfrage Nutzer 2026-12-28: "man soll beides
+  // erkennen — HTTP-Verbindungen UND Stream-Verbindungen"):
+  //   clients_active_/clients_total_  = ALLE offenen/akkzeptierten TCP-Verbindungen
+  //                                     (auch kurze Status-Polls der Web-Seite)
+  //   stream_active_/stream_total_    = nur echte Audio-Zuschauer (Mount-Pfad,
+  //                                     d.h. /stream.wav bzw. was mount_ ist)
+  // "HTTP allein" = clients_active - stream_active (rechnet die UI/Doku vor).
   uint32_t get_active_clients() const { return this->clients_active_.load(); }
   uint64_t get_total_clients() const { return this->clients_total_.load(); }
+  uint32_t get_stream_active() const { return this->stream_active_.load(); }
+  uint64_t get_stream_total() const { return this->stream_total_.load(); }
 
   /// Optionaler Status/Debug-Provider (YAML-Lambda -> std::function<std::string()>).
   /// Wird auf dem HTTP-Client-Task aufgerufen, wenn /debug.json angefragt wird;
@@ -103,6 +112,10 @@ class HttpAudioStreamSpeaker : public speaker::Speaker, public Component {
   // --- Statistik -------------------------------------------------------
   std::atomic<uint32_t> clients_active_{0};
   std::atomic<uint64_t> clients_total_{0};
+  // Nur echte Audio-Stream-Verbindungen (Mount-Pfad); 1:1 zu
+  // register_client_()/unregister_client_() in client_task_body_ gepflegt.
+  std::atomic<uint32_t> stream_active_{0};
+  std::atomic<uint64_t> stream_total_{0};
   std::atomic<uint64_t> clients_slow_{0};
   std::atomic<uint64_t> bytes_sent_{0};
   std::atomic<uint64_t> bytes_discarded_{0};
