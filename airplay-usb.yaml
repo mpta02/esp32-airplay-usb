@@ -110,7 +110,7 @@ speaker:
     # NICHT hier einbinden: #include-Zeilen in einer Lambda bleiben im
     # Funktionskörper und sind dort für extern "C"-Header illegal.
     status_provider: !lambda |-
-      char buf[768];
+      char buf[1280];
       const uint32_t up_s = millis() / 1000;
       // Zwei Zaehler-Ebenen (Anfrage Nutzer 2026-12-28): wie viele HTTP-
       // Verbindungen (Status-Polls der Web-Seite, kurze-lived) und wie viele
@@ -136,6 +136,11 @@ speaker:
         "\"ausgaenge\":{\"usb_karte\":%s,\"usb_laufen\":%s,\"usb_geplayed_out\":%s,\"usb_status\":\"%s\","
         "\"web_stream_zuschauer\":%lu,\"web_stream_gesamt\":%llu,"
         "\"http_verbindungen_aktiv\":%lu,\"http_verbindungen_gesamt\":%llu},"
+        "\"usb_diag\":{\"play_requested\":%llu,\"play_dropped\":%llu,\"ring_high_water\":%u,"
+        "\"write_timeouts\":%llu,\"write_fails\":%llu,\"resample_in_frames\":%llu,"
+        "\"resample_out_frames\":%llu,\"signal_lost\":%u,"
+        "\"tx_done\":%llu,\"xfer_error\":%llu,\"silence_fill_frames\":%llu,"
+        "\"source_rate\":%.1f,\"ratio\":%.6f},"
         "\"quelle\":{\"airplay_aktiv\":%s}}",
         (unsigned long)up_s,
         (unsigned long)esp_get_free_heap_size(),
@@ -151,6 +156,26 @@ speaker:
         // laufenden Abfrage; aktiv = Unterschied Stream vs. alles).
         (unsigned long)(conn_alle - conn_stream),
         (unsigned long long)conn_alle_ges,
+        // usb_diag: Klick-Diagnose (2026-12-28). play_dropped>0 => Ring-Laeufe
+        // ueber (Takt-Drift Quelle>Karte); ratio_ppm aus in/out ableiten.
+        (unsigned long long)usb_spk->diag_play_requested(),
+        (unsigned long long)usb_spk->diag_play_dropped(),
+        (unsigned)usb_spk->diag_ring_high_water(),
+        (unsigned long long)usb_spk->diag_write_timeouts(),
+        (unsigned long long)usb_spk->diag_write_fails(),
+        (unsigned long long)usb_spk->diag_in_frames(),
+        (unsigned long long)usb_spk->diag_out_frames(),
+        (unsigned)usb_spk->diag_signal_lost(),
+        // tx_done: Treiber-Ringbuffer fiel unter Schwelle (25 %) => Karten-Uhr
+        // hungert schneller als die Quelle liefert (Klick-Indikator!).
+        (unsigned long long)usb_spk->diag_tx_done(),
+        (unsigned long long)usb_spk->diag_xfer_error(),
+        // silence_fill_frames: Stille-Auffüllung bei Session-Lücken (Knacken-Fix).
+        (unsigned long long)usb_spk->diag_silence_fill_frames(),
+        // KLICK-FIX: gemessene Eingangsrate der Quelle + wirksames Resample-Verhältnis
+        // (soll = Kartenrate/Eingangsrate; tx_done=0 => Buffer leer => keine Klicks).
+        (double)usb_spk->diag_source_rate(),
+        (double)usb_spk->diag_ratio(),
         airplay_on ? "true" : "false");
       return std::string(buf);
 
