@@ -19,6 +19,7 @@ CONF_PORT = "port"
 CONF_MAX_CLIENTS = "max_clients"
 CONF_MOUNT = "mount"
 CONF_STREAM_PASSWORD = "stream_password"
+CONF_STATUS_PROVIDER = "status_provider"
 
 BITS_PER_SAMPLE_OPTIONS = [8, 16, 24, 32]
 # 64 KiB Ringpuffer: ~360 ms Stereo-16bit-44.1k-Audio; der Producer blockt,
@@ -94,6 +95,11 @@ CONFIG_SCHEMA = cv.All(
             # Optional: einfacher Basic-Auth-Schutz (z.B. !secret stream_password).
             # Leer = offen im LAN.
             cv.Optional(CONF_STREAM_PASSWORD, default=""): cv.string,
+            # Optional: Status/Debug-Provider (Lambda -> JSON-String). Wird von
+            # der Unterseite /debug (und /debug.json) live angezeigt. Die Lambda
+            # läuft auf dem HTTP-Client-Task: nur threadsichere Accessor nutzen
+            # (Atomics, id(...)->is_running() usw., ESP-IDF-APIs).
+            cv.Optional(CONF_STATUS_PROVIDER): cv.returning_lambda,
         }
     ),
     set_stream_limits,
@@ -119,3 +125,14 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_mount(config[CONF_MOUNT]))
     cg.add(var.set_ring_size(config[CONF_BUFFER_SIZE]))
     cg.add(var.set_stream_password(config.get(CONF_STREAM_PASSWORD, "")))
+
+    if CONF_STATUS_PROVIDER in config:
+        cg.add(
+            var.set_status_provider(
+                await cg.process_lambda(
+                    config[CONF_STATUS_PROVIDER],
+                    [],
+                    return_type=cg.std_string,
+                )
+            )
+        )
