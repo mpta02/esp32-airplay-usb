@@ -518,3 +518,65 @@ der ist verhaltensneutral für den Orchestrator (Upstream setzte dort ebenfalls 
    = echtes Apple-Gerät, z. B. Apple TV/HomePod im Netzwerk) — vermutlich harmlos,
    aber falls iPad-Verbindungen sich werden „verflüchtigen", dort nachsehen.
 
+
+
+## 16 Nachtrag 11: „Nach iPad Pause→Play kein Ton mehr" — ESPHome-Orchestrator-Deadlock (Fan-out-Vertragsbruch), behoben & verifiziert (2026-12-28)
+
+**Symptom (Nutzer, exakte Reproduktion):** iPad startet Wiedergabe → Handy-Browser
+connectet + Play → Ton läuft → **iPad Pause → iPad Play → am Handy Browser nie wieder Ton**
+(bis Board-Neustart). RTP-Zähler (`consumed`) liefen dabei weiter — nur der Audio-Pfad
+blieb stumm.
+
+**Root cause — kein AirPlay-Protokoll-Bug, sondern ein Deadlock im ESPHome-Orchestrator:**
+
+1. iPad „Pause" sendet ein **RTSP TEARDOWN** (kompletter Session-Teardown — NICHT das
+   PAUSE-Verfahren; ein PAUSE-Request wurde am Wire nie beobachtet).
+2. TEARDOWN → Quelle IDLE → Orchestrator `handle_media_state_changed_(IDLE)` ruft
+   `ps.speaker->drain()` → `FanOutSpeaker::drain()` reichte nur an die Kinder weiter;
+   der **eigene `state_` blieb `STATE_RUNNING`**. Basis-Vertrag in `speaker.h`:
+   `drain()` = `finish()` = `stop()` → STOPPED. Unser `stop()` hielt sich daran,
+   `drain()` nicht — dieser Vertragsbruch war die Ursache.
+3. Neue Session (iPad Play = frische RTSP-Session): PLAY_URI landet in der
+   Orchestrator-Queue → `try_execute_play_uri_` wartet auf
+   `speaker_played_out()` == `is_stopped() || is_played_out()`
+   (State IDLE ohne ungespieltes Audio). Bei eigenem State RUNNING ist **beides
+   dauerhaft falsch** → `return false` → Kommando bleibt für immer in der Queue-Spitze,
+   stiller Retry-Loop. `play_uri()` wurde nie aufgerufen → keine Wiedergabe.
+4. Session 1 nach Boot funktionierte nur, weil der Fan-out initial `STATE_STOPPED` ist.
+5. Zusätzlich beobachtet: HTTP-`bytes_sent` friert exakt bei 1 233 408 B ein, während
+   RTP `consumed` weiterzählt — die write_pcm-Falsch-Erfolgs-Pfade des Deadlocks.
+
+**Beweiskette (DIAG-Logs, `tmp/pause_test2.log` vs. `tmp/pause_test3.log`):**
+
+```
+VORHER (Deadlock): Session 2: "DIAG loop: Generation 1->2" ABER nie wieder
+                   "DIAG play_uri" / "State changed to PLAYING". bytes_sent eingefroren.
+NACH DEM FIX:      Session 1: Generation 0->1 → play_uri OK → PLAYING
+                   TEARDOWN → "Stream gestoppt" → IDLE
+                   Session 2: Generation 1->2 → play_uri OK → State changed to PLAYING
+```
+
+Nutzer-Bestätigung: **„Ton kehrt wieder."**
+
+**Fix (eine Zeile + Detailkommentar):** `components/fan_out/speaker/fan_out_speaker.cpp`
+— `FanOutSpeaker::drain()` setzt jetzt `state_ = STATE_STOPPED` (exakt Basis-Semantik,
+spiegelt `stop()` oben in derselben Datei). Verifiziert, dass alle Rückweg-Pfade halten:
+`FanOut::play()` öffnet STOPPED→RUNNING bei angenommenen Daten; `USBAudioSpeaker::
+play_internal_` startet sich selbst (`is_running()` zählt auch IDLE); der
+Formatwechsel-Pfad im Orchestrator (`handle_media_output_`, `is_stopped()`-Zweig) ist
+mit STOPPED korrekt.
+
+**Erkenntnisse für künftige KI-Modelle / Wartung:**
+- **Invariante:** Jeder State-Übergang des Fan-outs muss die Basis-Semantik aus
+  `speaker.h` halten (`drain()==stop()==STOPPED`; `finish()` bleibt bewusst RUNNING/IDLE-
+  sichtbar für `is_running()`). Vor Änderungen an `state_` IMMER gegen
+  `speaker_source_media_player.cpp::try_execute_play_uri_` (Gate `speaker_played_out()`)
+  prüfen — das ist der Deadlock-Ort.
+- **Apple-Protokoll-Faktum:** iPad-„Pause" = TEARDOWN, nicht PAUSE. Der eingebaute
+  Resume-Trigger (`stream_resumed()` / Edge-Erkennung in `airplay_media_source`) bleibt
+  trotzdem drin: er ist korrekt für Sender, die echtes PAUSE senden, und die DIAG-Logs
+  bleiben auf INFO (haben sich als unverzichtbar erwiesen; Dekrativierung erst nach
+  extended testing mit dem Nutzer).
+- Diagnose-Rezept für „nichts mehr Ton, aber Zähler laufen": Stats-Zähler gegen
+  Serial-DIAG-Kette spiegeln; fehlt `play_uri OK` nach einer Generation-Steigerung,
+  ist es der Orchestrator-Queue-Gate, nicht das Audio-Backend.
