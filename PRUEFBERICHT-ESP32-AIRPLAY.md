@@ -280,3 +280,193 @@ USB-Soundkarte (Karte muss eingesteckt werden; `api_monitor.py` laufen
 lassen und Ein-/Ausstecken beobachtet werden); F3 (44,1 vs 48 kHz) bei
 der echten Karte; Repo-Visibilitaet (Nutzer hat Oeffentlichung freigegeben,
 Repo steht aktuell auf private — Oeffentlichung ausstehend oder zurueckgestellt).
+
+---
+
+## 11 Nachtrag 6: Dual-Ausgabe in einer Firmware — Fan-out-Component (2026-12-28)
+
+**Auftrag:** „Natürlich beides alles soll möglich sein" — die USB-Variante
+soll die physische USB-Soundkarte UND den HTTP-Stream-Gateway **gleichzeitig**
+bedienen (und generell flexibel bleiben).
+
+**Architektur-Entscheidung (nach Quellenanalyse von ESPHome 2026.12.2):**
+Eigenen Fan-out-Speaker als lokale Component gebaut
+(`components/fan_out`, Muster wie `mixer`/`http_audio_stream`), NICHT
+zwei media_player: `media_source::MediaSource` hat genau einen `listener_`
+(`set_listener` = Einzel-Pointer), zwei speaker_source-media_player mit
+derselben AirPlay-Quelle würden sich gegenseitig überschreiben. Der Fan-out
+ist selbst ein `speaker::Speaker` und das EIN pipeline-Speaker des
+media_player; er verteilt an `usb_spk` + `http_spk`.
+
+**Verifizierter Befund (offene Frage aus der Übergabe — geklärt):**
+`pending_frames` im speaker_source-media_player ist REINES
+Fortschritts-Tracking (alle Nutzungsstellen:grep über
+`speaker_source_media_player.cpp/.h`: nur fetch_add/CAS-Dekrement/Reset bei
+neuer Quelle, keine Lesung für Backpressure). Backpressure kommt ausschließlich
+aus dem blockierenden `play()`-Timeout. Doppelte Frame-Meldungen durch zwei
+Kinder sind daher harmlos (CAS-Clamp bei 0; notify_audio_played bekommt
+höchstens etwas früh gemeldeten Fortschritt).
+
+**Design-Punkte des Fan-out (`components/fan_out/speaker/`):**
+- `play()` gibt das Minimum dessen zurück, was die Kinder angenommen haben
+  (ehrliches Rückstoss-Signal; fehlt die USB-Karte, sieht die Quelle 0
+  Bytes und drosselt selbst — HTTP-Ausgabe läuft trotzdem).
+- Stream-Format wird **lazy in play()** an die Kinder weitergereicht: der
+  Basis-Setter `set_audio_stream_info()` ist non-virtuell, der media_player
+  setzt das Format nur auf den Fan-out; ohne Weitergabe würde das USB-Kind
+  jeden Chunk als Format-Mismatch verwerfen.
+- `stop()` setzt den eigenen State auf STATE_STOPPED; `finish()`/`drain()`
+  lassen den eigenen State bewusst stehen (USB-Kind geht selbst auf IDLE).
+- Output-Callback-Weitergabe: alle Kinder → Fan-out-Callback-Manager →
+  media_player (doppelte Frames harmlos, s.o.).
+- YAML-Reihenfolge verbindlich: Kinder VOR dem fan_out-Eintrag
+  (cg.get_variable löst in Listenreihenfolge auf).
+
+**Live-Verifiziert (2026-12-28, Gerät 192.168.222.120):**
+- Build sauber (Flash 48,7 %, RAM 32,7 %), Upload über COM4 ok.
+- Alle 13 Entitäten per API gelistet, darunter neu
+  „Web-Stream Zuschauer" (`N aktiv / M gesamt`, live updating).
+- USB-Sensor korrekt „getrennt/abgelehnt" (Karte abwesend).
+- Web-UI `http://airplay-usb.local:8080/` liefert 200 + Player-Seite;
+  `/stats.json` zählt Clients (beobachtet: jeder TCP-Probe zählt als
+  Client — „M gesamt" wächst durch LAN-Scanning, das ist gewolltes
+  Zählverhalten des HTTP-Speakers, kein Fehler).
+- Smoke-Test `scripts/smoke_test.py`: Volume 0.8/0.2/1.0, Mute/Unmute,
+  Play/Pause/Stop über die native API — alles ohne Fehler durchgereicht
+  (Fan-out → beide Kinder), Gerät blieb stabil, Sensoren-Updates live.
+
+**Noch offen (Hörtest mit echtem Signal — Nutzer-Seite):**
+iPhone-AirPlay → gleichzeitig (a) USB-KarteTon und (b) Web-Stream-Ton;
+Hot-Plug der Karte während des Streams; Zähler bleiben bei 0.
+
+---
+
+## 12 Nachtrag 7: Status-/Debug-Unterseite `/debug` im Web-UI (2026-12-28)
+
+**Feature:** Der `/debug`-Endpunkt am `http_audio_stream`-Speaker (Port 8080):
+eine dunkle HTML-Statusseite mit Auto-Refresh (2 s, abschaltbar), die
+`/debug.json` (neu; Inhalt = `status_provider`-Lambda aus der YAML) und
+`/stats.json` (bestehend) holt und beliebig verschachtelte JSON-Objekte als
+Tabellen rendert. Link „Status & Debug →" von der Player-Seite aus.
+
+**Neuer optionaler YAML-Key:** `status_provider: !lambda` am Speaker →
+C++ `std::function<std::string()>` (`cv.returning_lambda`, Typ `cg.std_string`).
+Ohne Provider: `/debug.json` liefert 501 mit JSON-Fehlerbody. Die Dual-Variante
+liefert: `system` (uptime_s, heap_free, heap_min_free, wifi_verbunden,
+wifi_rssi), `ausgaenge` (usb_karte, usb_laufen, usb_geplayed_out,
+web_stream_zuschauer, web_stream_gesamt), `quelle` (airplay_aktiv).
+
+**Drei Compile-Fehler, drei Erkenntnisse (alle im Code kommentiert):**
+1. `#include`-Zeilen in einer YAML-Lambda bleiben im Funktionskörper → für
+   `extern "C"`-Header (ESP-IDF) illegal. Fix: Header in den Komponenten-
+   C++-Header `speaker/http_audio_stream.h` legen — das generierte
+   `esphome.h` bindet ihn ein, `main.cpp` bindet `esphome.h` ein.
+2. Ein Modul-Attribut `includes` in der Component-Python-Datei wird von
+   ESPHome **nicht** automatisch eingesammelt (im Build verifiziert: landete
+   nirgends). Erkenntnis dokumentiert, Attribut wieder entfernt.
+3. Ab ESP-IDF 6 heißt der Typ `wifi_ap_record_t` (nicht mehr
+   `esp_wifi_ap_info_t`); `esp_wifi_sta_get_ap_info()` nimmt ihn jetzt.
+   Zudem: ESP-IDF baut mit `-fno-exceptions` → kein try/catch im Server-Code;
+   das Provider-Lambda darf nie werfen (Constraint dokumentiert).
+
+**Live-Verifiziert (2026-12-28, Gerät 192.168.222.120):**
+- Build sauber (Flash 48,9 %, RAM 32,7 %, 0 Fehler), Upload über COM4 ok.
+- `/debug.json` liefert korrektes Provider-JSON (wifi_verbunden=true,
+  rssi=-34, heap_free ~7 MB, usb_karte=false, airplay_aktiv=true).
+- `/debug` liefert 200 (HTML ~2,5 kB), Index-Seite zeigt den Link.
+- Smoke-Test weiterhin grün (Volume/Mute/Play/Pause/Stop, AirPlay-Decoder
+  errors=0, Gerät stabil).
+
+---
+
+## 13 Nachtrag 8: Client-Slot-Leck — „nach einigen Reloads geht nichts mehr" (2026-12-28)
+
+**Symptom (Nutzer):** Mehrfaches Neuladen der Web-Seite → Client-Zähler
+steigt, irgendwann ist das Webinterface nicht mehr erreichbar, während der
+AirPlay-Empfang („der Stream") weiterläuft. Vorher: „Ton digital defekt".
+
+**Diagnose (empirisch, nicht geraten):** Live-Logs zeigten `Clients: 4` =
+genau `max_clients`, jede neue Verbindung wurde mit „Max. Clients erreicht"
+abgewiesen, `bytes_sent` eingefroren. Controlled Experiments (Hartreset →
+Baseline → Reload-Serie → Idle-Verbindungen → hart geschlossene
+Stream-Verbindung) isolationierten den Lekker:
+
+**Ursache:** Ein Stream-Client-Task, dessen Peer stummverschwindet
+(Tab geschlossen, Laptop-Sleep, WLAN-Weg) und zu dem gerade KEINE Audio
+läuft, hing ewig in seiner `vTaskDelay(2ms)`-Warteschleife: Er rief nie
+`recv`/`send` auf und konnte daher nicht merken, dass der Peer fort ist.
+Jeder solcher Zombie belegte dauerhaft einen Slot. Nach `max_clients`
+stellen wurde alles abgewiesen — HTTP-Server tot, AirPlay-Empfang lief
+weiter (eigener Socket-Pfad). Die „digital defekten" Töne waren Beipack des
+überlasteten/inkonsistenten Serverzustands.
+
+**Fix (drei Bausteine, `http_audio_stream.cpp`):**
+1. FIN/RST-Probe: `recv(MSG_DONTWAIT)` im Idle-Zweig der Streaming-Schleife
+   → FIN (0) / RST (-1) gibt den Slot sofort frei.
+2. TCP-Keepalive (idle 10 s / intvl 5 s / cnt 3) für stumme Peers.
+3. Robuster accept-Loop: Fehler (z.B. EMFILE) töten den Server nicht mehr
+   dauerhaft (1-s-Backoff + Weiterversuch statt Break + Task-Ende).
+Zusätzlich `max_clients` 4→6 (Puffer für Browser-Bursts/Preconnect).
+
+**Verifiziert (controlled Experiments nach dem Flash):** Reload-Serien
+(6×) → Zähler bleibt auf Basiswert; 4 Idle-Verbindungen → werden nach
+RCVTIMEO freigegeben; hart geschlossene Stream-Verbindung (FIN) → Slot
+sofort frei; 60-s-Monitor ohne Eingriff → `active` stabil bei 1–2, während
+`total` weiterstieg (fremde Verbindungen kamen und gingen — alles wurde
+freigegeben). Vorher: monoton steigend bis max, dann tot.
+
+---
+
+## 14 Nachtrag 9: „Stille Ausgabe" — zwei aufeinanderfolgende Bugs; airplay-Component jetzt VENDORT (2026-12-28)
+
+**Symptom (Nutzer):** Vom iPad gestreamt, aber auf dem Handy kein Ton; Web-Player
+still. Diagnose lag vollständig im counters-Protokoll: `consumed` wuchs exakt
+mit der Realtime-Rate (~176 kB/s), aber `bytes_sent=0` und `bytes_discarded`
+friert ein → `write_pcm()` wurde nie mit Output aufgerufen.
+
+**Bug 1 (behoben, live verifiziert): Fan-out Minimum-Semantik.**
+`fan_out_speaker.cpp::play()` gab das **Minimum** dessen zurück, was die Kinder
+angenommen haben. Ein einzelnes totes Kind (fehlende/nicht erkannte USB-Karte)
+reichte, damit die Quelle „Stille" meldet, obwohl der andere Ausgang lief.
+Fix: **Maximum** — `consumed` zählt ab dann exakt realtime, `errors=0`,
+`late=0`, `output_drops=0`. README-Fan-out-Abschnitt aktualisiert.
+
+**Bug 2 (Fix 2026-12-28): `output_enabled_` kann dauerhaft auf false hängen.**
+`write_pcm()` (airplay_media_source.cpp) hat den Shortcut
+`if (!output_enabled_) return length;` — liefert nur die Länge ohne Output.
+Zwei Lücken in der State-Maschine `AirplayMediaSource::loop()`:
+1. **Generation-Zweig** (Reconnect/Track-Wechsel, `generation` bump): setzte den
+   State auf PLAYING, ohne `output_enabled_=true` zu machen.
+2. **Sender-Resume:** `sender_paused_`-Zweig schaltet output aus (PAUSED); wenn der
+   Sender resumept (sender_paused_→false, Generation unverändert), reaktiviert
+   KEIN Zweig den Output wieder. Ergebnis: Stille bei fließendem RTP.
+Fix in `components/airplay/airplay_media_source.cpp`: Beide Zweige setzen jetzt
+`output_enabled_.store(!output_flushing_.load())` mit `set_state_(PLAYING)`;
+zusätzlich neuer `else if (get_state() != PLAYING)`-Zweig für Sender-Resume.
+
+**Architektur-Entscheidung: Vendoring der airplay-Component.** Der Component kam
+bisher ungepinnt von `github://inventor7777/ESPHome-AirPlay` (Branch main) —
+ein Fix nur im Build-Artefakt `.esphome/external_components/f18e048b/` wäre
+beim nächsten Re-Download verloren gewesen. Ab jetzt: `components/airplay/`
+ist ein **vendorter Snapshot** (upstand f18e048b + alle lokalen Fixes) und wird
+über `- source: components` geladen. Das Projekt ist damit vollständig
+selbst-contained („ein einziges Programm"). Upstream-Neuerungen sollen
+bewusst integriert und hier vermerkt werden.
+
+**Offenes Rätsel „Entity-state=1" — ongelöst gemeldet:** aioesphomeapi
+definiert IDLE=1, PLAYING=2. Im Idle-Zustand ist state=1 also korrekt;
+während echtes Audio fließt muss state=2 stehen — beim nächsten echten
+Nutzertest gegenprüfen.
+
+### Shell-Befehle-Spickzettel (dieses Projekt)
+- **Build:** `cd airplay-usb && "C:\Users\Admin\AppData\Local\Programs\Python\Python312\Scripts\esphome.exe" compile airplay-usb.yaml`
+- **Flash:** `... esphome.exe upload airplay-usb.yaml --device COM4` — NICHT `--port` („unrecognized arguments")
+- **Live-Logs (ohne Reset):** `.venv/Scripts/python.exe tmp/log_watch.py [sek] [filter]`
+- **Boot-Capture via COM4:** `.venv/Scripts/python.exe tmp/serial_boot.py COM4 45` → `tmp/boot_capture.txt`
+- **Entities+Stats+Logs:** `.venv/Scripts/python.exe tmp/diag_full.py` (nutze das, NICHT das kaputte `tmp/state_probe.py`)
+- **Stream-Solldaten:** `curl -s -m 12 -o tmp/hold.pcm http://192.168.222.120:8080/stream.wav` — liefert nur dann >1 MB, wenn gerade eine echte Quelle streamt (44 Bytes = nur WAV-Header, keine Quelle aktiv)
+- **Stats/Debug:** `curl -s http://192.168.222.120:8080/stats.json` / `/debug.json`
+
+**Prinzip (Nutzer-Wunsch, gilt weiter):** Kein synthetischer Testsender —
+für jeden Audio-Nachweis wird das echte iPad/iPhone des Nutzers angefragt.
+
