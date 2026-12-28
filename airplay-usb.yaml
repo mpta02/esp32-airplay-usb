@@ -92,8 +92,15 @@ speaker:
     # NICHT hier einbinden: #include-Zeilen in einer Lambda bleiben im
     # Funktionskörper und sind dort für extern "C"-Header illegal.
     status_provider: !lambda |-
-      char buf[640];
+      char buf[768];
       const uint32_t up_s = millis() / 1000;
+      // Zwei Zaehler-Ebenen (Anfrage Nutzer 2026-12-28): wie viele HTTP-
+      // Verbindungen (Status-Polls der Web-Seite, kurze-lived) und wie viele
+      // echte Stream-Verbindungen (Audio-Zuschauer am Mount-Pfad)?
+      const uint32_t conn_alle = http_spk->get_active_clients();
+      const uint32_t conn_stream = http_spk->get_stream_active();
+      const uint64_t conn_alle_ges = http_spk->get_total_clients();
+      const uint64_t conn_stream_ges = http_spk->get_stream_total();
       // Achtung IDF>=6: Der Typ heißt `wifi_ap_record_t` (nicht mehr
       // esp_wifi_ap_info_t); esp_wifi.h zieht esp_wifi_types.h mit rein.
       wifi_ap_record_t wifi_info;
@@ -109,15 +116,23 @@ speaker:
         "{\"system\":{\"uptime_s\":%lu,\"heap_free\":%lu,\"heap_min_free\":%lu,"
         "\"wifi_verbunden\":%s,\"wifi_rssi\":%d},"
         "\"ausgaenge\":{\"usb_karte\":%s,\"usb_laufen\":%s,\"usb_geplayed_out\":%s,"
-        "\"web_stream_zuschauer\":%lu,\"web_stream_gesamt\":%lu},"
+        "\"web_stream_zuschauer\":%lu,\"web_stream_gesamt\":%llu,"
+        "\"http_verbindungen_aktiv\":%lu,\"http_verbindungen_gesamt\":%llu},"
         "\"quelle\":{\"airplay_aktiv\":%s}}",
         (unsigned long)up_s,
         (unsigned long)esp_get_free_heap_size(),
         (unsigned long)esp_get_minimum_free_heap_size(),
         wifi_ok ? "true" : "false", (int)rssi,
         card ? "true" : "false", usb_running ? "true" : "false", usb_played_out ? "true" : "false",
-        (unsigned long)http_spk->get_active_clients(),
-        (unsigned long)http_spk->get_total_clients(),
+        // web_stream_zuschauer/gesamt zaehlen jetzt Echte Audio-Stream-Verbindungen
+        // (vorher: alle TCP-Verbindungen — daher sah man „immer 1" durch die
+        // 2-Sekunden-Polls der eigenen Seite, die sich selbst mitzaehlte).
+        (unsigned long)conn_stream,
+        (unsigned long long)conn_stream_ges,
+        // http_verbindungen_* = alle akzeptierten TCP-Verbindungen (inkl. der
+        // laufenden Abfrage; aktiv = Unterschied Stream vs. alles).
+        (unsigned long)(conn_alle - conn_stream),
+        (unsigned long long)conn_alle_ges,
         airplay_on ? "true" : "false");
       return std::string(buf);
 
