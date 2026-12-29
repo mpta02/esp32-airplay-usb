@@ -468,6 +468,16 @@ bool RaopServer::setup_audio_(const std::string &transport) {
   for (size_t i = 0; i < this->buffer_frames_; ++i) this->frames_[i].ready = false;
   for (size_t i = 0; i < this->sockets_.size(); ++i) {
     this->sockets_[i] = socket(this->peer_.ss_family, SOCK_DGRAM, 0);
+    // FIX 2026-12-29 (Kernel-Drops unter Last):
+    // Bei CPU-Last (HTTP-Viewer => sustained WiFi-TX ~1,4 Mbps pro Zuschauer)
+    // lief der Socket-Recv-Buffer ueber und der Kernel verworf UDP-Pakete,
+    // bevor airplay_rtp sie las (Live-Messung: 127 -> 81 Audio-Pakete/s
+    // => Supply-Defizit 37 %). 256 kB ≈ 1,5 s Audio bei 44,1k/16/Stereo;
+    // faengt Bursts ab, bevor sie im Kernel verloren gehen.
+    if (this->sockets_[i] >= 0) {
+      int rcvbuf = 256 * 1024;
+      setsockopt(this->sockets_[i], SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    }
     auto address = this->local_;
     set_address_port(address, 0);
     socklen_t length = address_length(address);
