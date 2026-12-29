@@ -131,7 +131,7 @@ speaker:
       // (sonst Shadowing im Initializer -> "const bool"-Fehler).
       const bool airplay_on = airplay_active->state;
       snprintf(buf, sizeof(buf),
-        "{\"system\":{\"uptime_s\":%lu,\"heap_free\":%lu,\"heap_min_free\":%lu,"
+        "{\"system\":{\"uptime_s\":%lu,\"heap_free\":%lu,\"heap_min_free\":%lu,\"reset_reason\":%d,"
         "\"wifi_verbunden\":%s,\"wifi_rssi\":%d},"
         "\"ausgaenge\":{\"usb_karte\":%s,\"usb_laufen\":%s,\"usb_geplayed_out\":%s,\"usb_status\":\"%s\","
         "\"web_stream_zuschauer\":%lu,\"web_stream_gesamt\":%llu,"
@@ -145,6 +145,14 @@ speaker:
         (unsigned long)up_s,
         (unsigned long)esp_get_free_heap_size(),
         (unsigned long)esp_get_minimum_free_heap_size(),
+        // FIX-DIAG 2026-12-29: Reset-Ursache (Brownout vs. WDT vs. Panic) —
+        // Nutzer meldet spontane Reboots unter Last; der Grund staerkt jetzt die
+        // Diagnose. Mapping VERIFIZIERT gegen das installierte ESP-IDF-Header
+        // (framework-espidf components/esp_system/include/esp_system.h, Enum
+        // beginnt bei 0): 0=UNKNOWN, 1=POWERON, 2=EXT, 3=SW, 4=PANIC,
+        // 5=INT_WDT, 6=TASK_WDT, 7=WDT, 8=DEEPSLEEP, 9=BROWNOUT, 10=SDIO,
+        // 11=USB, 12=JTAG, 13=EFUSE, 14=PWR_GLITCH, 15=CPU_LOCKUP.
+        (int)esp_reset_reason(),
         wifi_ok ? "true" : "false", (int)rssi,
         card ? "true" : "false", usb_running ? "true" : "false", usb_played_out ? "true" : "false", usb_spk->connection_status(),
         // web_stream_zuschauer/gesamt zaehlen jetzt Echte Audio-Stream-Verbindungen
