@@ -774,3 +774,32 @@ ein fremdes Gerät im LAN (ARP-MAC-Abgleich: Board = 14-c1-9f-cd-9b-e8 = .120).
   → periodische Underruns (tx_done-Zähler) wären dann der Beleg. Dann muss mit
   Nutzer gesprochen werden (Optionen: Puffer Vergrößern ist kein Dauerfix bei
   echtem Taktfehler; Sample-Insert nur bei Stille; Quelle prüfen).
+
+## FIX-Runde: Lastproblem Browser-Zugriff unter USB-Wiedergabe (v0.1.0-alpha.4, 2026-12-29)
+- Nutzerbefund: Browser-Zugriff während laufender USB-Wiedergabe -> „keine gute
+  Verbindung"; unter Last bootet das Gerät von selbst neu (Nutzer bestätigt B).
+- Live-Messung (tmp/synced_test.py, zwei Phasen): Supply-Defizit 25–37 % unter
+  Viewer-Last (Phase A: 32,9k statt 44,1k frames/s; Phase B: 27,8k), während der
+  Browser einwandfrei empfängt.
+- Ursache 1 — Mutex-Contention: `AutoUSBSpeaker::play()` holte `input_lock_`
+  NON-BLOCKING (`xSemaphoreTake(..., 0)`). Hält der Priority-6-Worker
+  (`usb_audio_play`) das Mutex, verschwand der Frame still (`return 0`, OHNE
+  Zähler!). Fan-out nutzt `accepted_max` -> HTTP-Kind nimmt an -> Quelle sieht
+  „ok", während die USB-Karte Frames verliert.
+  FIX: bounded Wait in `play()` >= 50 ms (Original-Ticks hochgeliftet, nie
+  gesenkt) — Frames werden jetzt korrekt verzögert statt verworfen.
+- Ursache 2 — UDP-Empfangspuffer: Default-SO_RCVBUF der RAOP-UDP-Sockets zu
+  klein für AirPlay-Bursts unter Last. FIX: 256 kB (≈1,5 s Audio bei
+  44,1k/16/Stereo) auf allen UDP-Sockets (`raop_server.cpp`).
+- Diagnose: `debug.json` enthält jetzt `reset_reason` (`esp_reset_reason()`).
+  WICHTIG — Mapping wurde initially falsch notiert und gegen das installierte
+  ESP-IDF-Header verifiziert/korrigiert (Enum beginnt bei 0!):
+  0=UNKNOWN, 1=POWERON, 2=EXT, 3=SW, 4=PANIC, 5=INT_WDT, 6=TASK_WDT, 7=WDT,
+  8=DEEPSLEEP, 9=BROWNOUT, 10=SDIO, 11=USB, 12=JTAG, 13=EFUSE,
+  14=PWR_GLITCH, 15=CPU_LOCKUP.
+  (Vorherige YAML-Kommentar-Angabe „4=BROWNOUT,5=SOFT,6=WDT" war falsch.)
+- Status: auf Gerät geflasht (COM4), Boot stabil (Uptime wächst, reset_reason=1
+  =POWERON nach Hard-Reset per RTS wie erwartet), USB-Karte erkannt,
+  play_dropped=0, Heap stabil ~8,3 MB (PSRAM), RSSI -40 dBm.
+  Lasttest (iPad -> ESP + Browser-Zuschauer) steht noch aus — Nutzer-Testsignal
+  angefragt.
