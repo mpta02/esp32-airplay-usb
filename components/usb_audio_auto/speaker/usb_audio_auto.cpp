@@ -618,9 +618,21 @@ bool AutoUSBSpeaker::close_() {
   return true;
 }
 
-size_t AutoUSBSpeaker::play(const uint8_t *data, size_t length, TickType_t) {
+size_t AutoUSBSpeaker::play(const uint8_t *data, size_t length, TickType_t ticks_to_wait) {
+  // FIX 2026-12-29 ("Knacken/Aussetzer unter Browser-Last"):
+  // input_lock_ wurde mit take(..., 0) NON-BLOCKING geholt. Hält der
+  // Priority-6-Worker (usb_audio_play) das Mutex, verschwand der Frame
+  // still (return 0, OHNE Zaehler!). Fan-out nutzt accepted_max => das
+  // HTTP-Kind nimmt an => die Quelle sieht "ok", waehrend die USB-Karte
+  // Frames verliert (Live-Messung 2026-12-29: Supply-Defizit 25-37 %
+  // unter Viewer-Last, waehrend der Browser einwandfrei empfieng).
+  // Jetzt: begrenztes Warten. Der kritische Abschnitt ist nur ein
+  // Ring-Memcpy (Mikrosekunden); 50 ms Obergrenze ist sicher. Der Aufrufer
+  // uebergibt 5 Ticks — wir heben auf >=50 ms an, senken nie.
+  TickType_t lock_wait = ticks_to_wait;
+  if (lock_wait < pdMS_TO_TICKS(50)) lock_wait = pdMS_TO_TICKS(50);
   if (!this->available_ || this->paused_ || this->get_audio_stream_info() != audio::AudioStreamInfo(16, 2, SOURCE_RATE) ||
-      xSemaphoreTake(this->input_lock_, 0) != pdTRUE)
+      xSemaphoreTake(this->input_lock_, lock_wait) != pdTRUE)
     return 0;
 
   size_t written = 0;
